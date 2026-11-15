@@ -59,6 +59,10 @@ void settlePanel(WId view);
 /// whenever the application's active state changes.
 void registerPanel(WId view, PanelLayer layer, bool focusable);
 
+/// Explicitly position the native NSWindow in display coordinates, bypassing
+/// Qt Cocoa platform plugin's menu bar clamping.
+void setNativeWindowGeometry(WId view, int x, int y, int w, int h);
+
 /// Turn this process into a shell: accessory activation policy, no cmd-Q.
 ///
 /// Called as soon as a PanelWindow exists, visible or not. Waiting for the

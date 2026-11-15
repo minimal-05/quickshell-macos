@@ -522,10 +522,9 @@ void CocoaPanelWindow::connectWindow() {
 	this->updateFocusable();
 
 
-	if (this->window->handle() != nullptr) {
-		this->cocoaInit();
-		this->updatePanelStack();
-	}
+	this->window->create();
+	this->cocoaInit();
+	this->updatePanelStack();
 }
 
 void CocoaPanelWindow::cocoaInit() {
@@ -534,8 +533,8 @@ void CocoaPanelWindow::cocoaInit() {
 
 	if (this->window == nullptr || this->window->handle() == nullptr) return;
 
-	this->updateDimensions();
 	this->updateNativeState();
+	this->updateDimensions();
 }
 
 void CocoaPanelWindow::updateNativeState() {
@@ -601,8 +600,7 @@ void CocoaPanelWindow::setScreen(QuickshellScreenInfo* screen) {
 }
 
 void CocoaPanelWindow::updateScreen() {
-	auto* newScreen =
-	    this->mScreen ? this->mScreen : (this->window ? this->window->screen() : nullptr);
+	auto* newScreen = this->qscreen();
 
 	if (newScreen == this->mTrackedScreen) return;
 
@@ -638,9 +636,7 @@ void CocoaPanelWindow::updateDimensions(bool propagate) {
 	    || this->mTrackedScreen == nullptr)
 		return;
 
-	// availableGeometry excludes the menu bar and dock, which is the only screen
-	// space macOS actually reserves. Panels coexist with them by default.
-	auto screenGeometry = this->mTrackedScreen->availableGeometry();
+	auto screenGeometry = this->mTrackedScreen->geometry();
 
 	if (this->bExclusionMode != ExclusionMode::Ignore) {
 		for (auto* panel: CocoaPanelStack::instance()->panels(this)) {
@@ -700,6 +696,7 @@ void CocoaPanelWindow::updateDimensions(bool propagate) {
 	}
 
 	this->window->setGeometry(geometry);
+	setNativeWindowGeometry(this->window->winId(), geometry.x(), geometry.y(), geometry.width(), geometry.height());
 
 	if (propagate) {
 		CocoaPanelStack::instance()->updateLowerDimensions(this);

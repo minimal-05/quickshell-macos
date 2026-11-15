@@ -2,6 +2,7 @@
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 
 #include <sys/sysctl.h>
 
@@ -125,11 +126,25 @@ CGWindowLevel levelFor(PanelLayer layer) {
 	switch (layer) {
 	case PanelLayer::Desktop: return CGWindowLevelForKey(kCGDesktopWindowLevelKey);
 	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGBackstopMenuLevelKey);
-	case PanelLayer::Top: return CGWindowLevelForKey(kCGStatusWindowLevelKey);
+	case PanelLayer::Top: return 26; // Above MenuBarAgent (25) on macOS 27 so it renders and receives clicks on top of the menu bar
 	case PanelLayer::Overlay: return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
 	}
 
-	return CGWindowLevelForKey(kCGStatusWindowLevelKey);
+	return 26;
+}
+
+static NSRect unconstrainedFrameRect(id, SEL, NSRect frameRect, NSScreen*) {
+	return frameRect;
+}
+
+static void ensureUnconstrainedFrame() {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		Method m = class_getInstanceMethod([NSWindow class], @selector(constrainFrameRect:toScreen:));
+		if (m) {
+			method_setImplementation(m, (IMP)unconstrainedFrameRect);
+		}
+	});
 }
 
 void applyConfig(WId view, const PanelConfig& config) {
@@ -445,6 +460,19 @@ void registerPanel(WId view, PanelLayer layer, bool focusable) {
 	applyConfig(view, config);
 }
 
+void setNativeWindowGeometry(WId view, int x, int y, int w, int h) {
+	auto* window = windowFor(view);
+	if (window == nil) return;
+
+	auto primaryHeight = NSScreen.screens.firstObject.frame.size.height;
+	auto cocoaY = primaryHeight - y - h;
+	NSRect frame = NSMakeRect(x, cocoaY, w, h);
+
+	if (!NSEqualRects(window.frame, frame)) {
+		[window setFrame:frame display:YES];
+	}
+}
+
 void setPanelInputEnabled(WId view, bool enabled) {
 	auto config = panelConfigs().find(view);
 	if (config == panelConfigs().end() || config->acceptsInput == enabled) return;
@@ -468,6 +496,7 @@ void becomeShellProcess() {
 	if (shellProcess) return;
 	shellProcess = true;
 
+	ensureUnconstrainedFrame();
 	setAccessoryActivationPolicy();
 	stripQuitKeyEquivalent();
 	ensureObserver();
