@@ -190,6 +190,10 @@ int launch(const LaunchArgs& args, char** argv, QCoreApplication* coreApplicatio
 
 	pragmas.dropExpensiveFonts |= qEnvironmentVariableIntValue("QS_DROP_EXPENSIVE_FONTS") == 1;
 
+	if (qEnvironmentVariableIsSet("QS_NATIVE_TEXT_RENDERING")) {
+		pragmas.nativeTextRendering = qEnvironmentVariableIntValue("QS_NATIVE_TEXT_RENDERING") == 1;
+	}
+
 	if (pragmas.dropExpensiveFonts) {
 		if (auto* runDir = QsPaths::instance()->instanceRunDir()) {
 			auto baseConfigPath = qEnvironmentVariable("FONTCONFIG_FILE");
