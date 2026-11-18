@@ -1,0 +1,79 @@
+#!/bin/bash
+# qs-power-mode: get, set, or setup macOS power mode.
+set -euo pipefail
+
+target="${1:-get}"
+
+get_mode() {
+    if pmset -g | grep -q 'lowpowermode *1'; then
+        echo "saver"
+        return 0
+    fi
+    if pmset -g | grep -q 'highpowermode *1'; then
+        echo "performance"
+        return 0
+    fi
+    pm=$(pmset -g | awk '/powermode/ { print $2 }' | head -1)
+    if [ "$pm" = "1" ]; then
+        echo "saver"
+    elif [ "$pm" = "2" ]; then
+        echo "performance"
+    else
+        echo "balanced"
+    fi
+}
+
+if [ "$target" = "get" ]; then
+    get_mode
+    exit 0
+fi
+
+if [ "$target" = "--setup" ] || [ "$target" = "setup" ]; then
+    if sudo -n /usr/bin/pmset -g >/dev/null 2>&1; then
+        echo "Passwordless sudo for pmset is already configured."
+        exit 0
+    fi
+    osascript -e 'do shell script "echo \"" & (system attribute "USER") & " ALL=(root) NOPASSWD: /usr/bin/pmset\" > /etc/sudoers.d/quickshell-pmset && chmod 0440 /etc/sudoers.d/quickshell-pmset" with administrator privileges'
+    if sudo -n /usr/bin/pmset -g >/dev/null 2>&1; then
+        echo "Passwordless sudo for pmset successfully configured."
+        exit 0
+    else
+        echo "Setup failed." >&2
+        exit 1
+    fi
+fi
+
+run_pmset() {
+    # 1. Try passwordless sudo first (0 prompts when in sudoers)
+    if sudo -n /usr/bin/pmset "$@" 2>/dev/null; then
+        return 0
+    fi
+
+    # 2. If passwordless sudo failed, run with GUI prompt via osascript
+    cmd="/usr/bin/pmset $*"
+    osascript -e "do shell script \"$cmd\" with administrator privileges"
+}
+
+case "$target" in
+    saver|0)
+        run_pmset -a lowpowermode 1
+        ;;
+    balanced|1)
+        run_pmset -a lowpowermode 0
+        if pmset -g cap | grep -q 'highpowermode'; then
+            run_pmset -a highpowermode 0
+        fi
+        ;;
+    performance|2)
+        if pmset -g cap | grep -q 'highpowermode'; then
+            run_pmset -a lowpowermode 0
+            run_pmset -a highpowermode 1
+        else
+            run_pmset -a lowpowermode 0
+        fi
+        ;;
+    *)
+        echo "usage: $0 [saver|balanced|performance|get|--setup]" >&2
+        exit 2
+        ;;
+esac
