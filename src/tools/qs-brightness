@@ -18,7 +18,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # bare path here missed the nesting and left the brightness keys with no
 # fallback when IPC did not answer.
 CFG_DIR="$HOME/.config/quickshell"
-[ -d "$CFG_DIR/${QS_CONFIG_NAME:-end4}" ] && CFG_DIR="$CFG_DIR/${QS_CONFIG_NAME:-end4}"
+default_cfg="${QS_CONFIG_NAME:-sekaipop}"
+if [ -d "$CFG_DIR/$default_cfg" ]; then
+    CFG_DIR="$CFG_DIR/$default_cfg"
+elif [ -d "$CFG_DIR/end4" ]; then
+    CFG_DIR="$CFG_DIR/end4"
+fi
 PY="$CFG_DIR/scripts/macos/brightness.py"
 STEP=0.05
 
