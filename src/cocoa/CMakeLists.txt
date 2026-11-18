@@ -12,6 +12,7 @@ qt_add_library(quickshell-cocoa STATIC
 	hotkeys.mm # round2/native-input
 	clipboard.mm # round2/native-input
 	locationauth.mm
+	brightness.mm
 )
 
 qt_add_qml_module(quickshell-cocoa
