@@ -145,11 +145,11 @@ answers on top of it), `CoreAudio` (HAL property listeners; the
 `Services.Pipewire` shim's default sink/source, volume and mute ride on it),
 `SystemStats` (Mach host statistics for end-4's `ResourceUsage`),
 `Reservation` (exclusive zones summed into yabai's `external_bar`),
-`Hotkeys` behind the `GlobalShortcut` shim (Carbon `RegisterEventHotKey`;
+`Hotkeys` behind the `GlobalShortcut` shim (Carbon `RegisterEventHotKey` for key chords;
+passive `CGEventTap` for bare modifier taps/holds like `searchToggleRelease` or `workspaceNumber`;
 chord table `src/cocoa/shortcuts.json` overlaid by
 `~/.config/quickshell-macos/shortcuts.json`, any chord skhdrc binds is left to
-skhd; a bare-modifier hold like end-4's SUPER for `workspaceNumber` is not a
-hot key and stays IPC-only until a CGEvent tap under Input Monitoring exists) ·
+skhd) ·
 pasteboard watch (`src/cocoa/clipboard.mm`: `Quickshell.clipboardTextChanged`
 fires for copies made in other apps, which Qt alone only notices on app
 activation, and every copy lands in the history `bin/cliphist` serves from

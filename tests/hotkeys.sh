@@ -53,7 +53,19 @@ def post(vk, down, flags):
 
 vk, action = int(sys.argv[1]), sys.argv[2]
 flags = 0
-if action in ("down", "tap"):
+if action == "bare":
+    post(vk, True, CMD if vk in (54, 55) else 0)
+    time.sleep(0.05)
+    post(vk, False, 0)
+elif action == "chord_cmd_c":
+    post(55, True, CMD)
+    time.sleep(0.02)
+    post(8, True, CMD)
+    time.sleep(0.02)
+    post(8, False, CMD)
+    time.sleep(0.02)
+    post(55, False, 0)
+elif action in ("down", "tap"):
     for mvk, bit in MODS:
         flags |= bit
         post(mvk, True, flags)
@@ -93,6 +105,14 @@ eq "release arrives on key up" "$(ipc events)" "qsheld:down qsheld:up"
 ipc reset >/dev/null
 key 12 tap; sleep 0.5
 eq "ctrl+alt+cmd+shift+q (skhd's) does not fire" "$(ipc events)" ""
+
+ipc reset >/dev/null
+key 55 bare; sleep 0.5
+eq "bare cmd tap: press and release arrives" "$(ipc events)" "qsmod:down qsmod:up"
+
+ipc reset >/dev/null
+key 0 chord_cmd_c; sleep 0.5
+eq "cmd+c chord: bare cmd does not fire" "$(ipc events)" ""
 
 ipc reset >/dev/null
 "$QS_BINARY" -p "$PROBE" ipc call gs_quickshell_qsheld press >/dev/null 2>&1; settle "qsheld:down qsheld:up"

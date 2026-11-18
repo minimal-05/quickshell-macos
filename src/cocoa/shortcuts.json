@@ -1,6 +1,6 @@
 {
   "quickshell:searchToggle": ["ctrl+alt+cmd+space", "cmd+space"],
-  "quickshell:searchToggleRelease": "",
+  "quickshell:searchToggleRelease": "cmd",
   "quickshell:searchToggleReleaseInterrupt": "",
   "quickshell:overviewWorkspacesToggle": "ctrl+alt+cmd+tab",
   "quickshell:overviewWorkspacesClose": "",
