@@ -107,7 +107,7 @@ key 12 tap; sleep 0.5
 eq "ctrl+alt+cmd+shift+q (skhd's) does not fire" "$(ipc events)" ""
 
 ipc reset >/dev/null
-key 55 bare; sleep 0.5
+key 55 bare; settle "qsmod:down qsmod:up"
 eq "bare cmd tap: press and release arrives" "$(ipc events)" "qsmod:down qsmod:up"
 
 ipc reset >/dev/null

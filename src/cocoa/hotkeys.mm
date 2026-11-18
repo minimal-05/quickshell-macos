@@ -278,6 +278,7 @@ CGEventRef modifierTapCallback(
 	}
 
 	if (type == kCGEventKeyDown ||
+	    type == kCGEventKeyUp ||
 	    type == kCGEventLeftMouseDown ||
 	    type == kCGEventRightMouseDown ||
 	    type == kCGEventOtherMouseDown ||
@@ -307,33 +308,32 @@ CGEventRef modifierTapCallback(
 		const bool down = isModifierFlagSet(mod, flags);
 		auto& state = sModifierStates[mod];
 
+		const CGEventFlags otherMasks =
+		    (mod == cmdKey ? 0 : kCGEventFlagMaskCommand) |
+		    (mod == optionKey ? 0 : kCGEventFlagMaskAlternate) |
+		    (mod == controlKey ? 0 : kCGEventFlagMaskControl) |
+		    (mod == shiftKey ? 0 : kCGEventFlagMaskShift);
+
 		if (down) {
-			if (!state.isDown) {
-				const CGEventFlags otherMasks =
-				    (mod == cmdKey ? 0 : kCGEventFlagMaskCommand) |
-				    (mod == optionKey ? 0 : kCGEventFlagMaskAlternate) |
-				    (mod == controlKey ? 0 : kCGEventFlagMaskControl) |
-				    (mod == shiftKey ? 0 : kCGEventFlagMaskShift);
-
-				const bool otherHeld = (flags & otherMasks) != 0;
-				state.isDown = true;
-				state.interrupted = otherHeld;
-
+			const bool otherHeld = (flags & otherMasks) != 0;
+			if (otherHeld) {
+				state.isDown = false;
+				state.interrupted = true;
 				for (auto it = sModifierStates.begin(); it != sModifierStates.end(); ++it) {
-					if (it.key() != mod && it.value().isDown) {
-						it.value().interrupted = true;
-					}
+					it.value().interrupted = true;
 				}
-
-				dispatchModifier(mod, true);
+			} else if (!state.isDown) {
+				state.isDown = true;
+				state.interrupted = false;
 			}
 		} else {
-			if (state.isDown) {
-				state.isDown = false;
-				const bool tapSuccess = !state.interrupted;
-				state.interrupted = false;
+			const bool otherHeld = (flags & otherMasks) != 0;
+			const bool tapSuccess = state.isDown && !state.interrupted && !otherHeld;
+			state.isDown = false;
+			state.interrupted = false;
 
-				dispatchModifier(mod, false, tapSuccess);
+			if (tapSuccess) {
+				dispatchModifier(mod, false, true);
 			}
 		}
 	}
@@ -355,6 +355,7 @@ void startModifierTap() {
 	const CGEventMask mask =
 	    CGEventMaskBit(kCGEventFlagsChanged) |
 	    CGEventMaskBit(kCGEventKeyDown) |
+	    CGEventMaskBit(kCGEventKeyUp) |
 	    CGEventMaskBit(kCGEventLeftMouseDown) |
 	    CGEventMaskBit(kCGEventRightMouseDown) |
 	    CGEventMaskBit(kCGEventOtherMouseDown) |
