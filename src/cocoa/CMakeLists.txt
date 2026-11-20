@@ -14,6 +14,7 @@ qt_add_library(quickshell-cocoa STATIC
 	locationauth.mm
 	brightness.mm
 	mediakeys.mm
+	colorprofile.mm
 )
 
 qt_add_qml_module(quickshell-cocoa
@@ -35,7 +36,7 @@ add_library(quickshell-cocoa-init OBJECT init.cpp)
 target_link_libraries(quickshell-cocoa PRIVATE Qt::Quick
 	"-framework AppKit" "-framework QuartzCore" "-framework CoreAudio" "-framework AudioToolbox"
 	"-framework CoreLocation" "-framework IOKit" "-framework CoreGraphics" "-framework Carbon"
-	"-framework ApplicationServices")
+	"-framework ApplicationServices" "-framework ColorSync")
 target_link_libraries(quickshell-cocoa-init PRIVATE Qt::Quick Qt::Qml "-framework AppKit")
 
 target_link_libraries(quickshell PRIVATE quickshell-cocoaplugin quickshell-cocoa-init)
