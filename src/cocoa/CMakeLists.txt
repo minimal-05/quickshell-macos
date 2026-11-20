@@ -15,6 +15,7 @@ qt_add_library(quickshell-cocoa STATIC
 	brightness.mm
 	mediakeys.mm
 	colorprofile.mm
+	sessionlock.mm
 )
 
 qt_add_qml_module(quickshell-cocoa

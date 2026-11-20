@@ -127,7 +127,7 @@ CGWindowLevel levelFor(PanelLayer layer) {
 	case PanelLayer::Desktop: return CGWindowLevelForKey(kCGDesktopWindowLevelKey);
 	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
 	case PanelLayer::Top: return 26; // Above MenuBarAgent (25) on macOS 27 so it renders and receives clicks on top of the menu bar
-	case PanelLayer::Overlay: return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
+	case PanelLayer::Overlay: return CGShieldingWindowLevel() + 1;
 	}
 
 	return 26;
@@ -172,6 +172,9 @@ void applyConfig(WId view, const PanelConfig& config) {
 	window.backgroundColor = NSColor.clearColor;
 	window.hasShadow = NO;
 	window.movableByWindowBackground = NO;
+	if (config.layer == PanelLayer::Overlay) {
+		window.canBecomeVisibleWithoutLogin = YES;
+	}
 
 	// Hover must not depend on being the active application. A shell process is
 	// an accessory and never activates, and AppKit only delivers mouse-moved
