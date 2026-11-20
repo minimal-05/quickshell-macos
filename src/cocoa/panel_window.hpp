@@ -153,6 +153,11 @@ public:
 	/// layer-shell configs land on the layer they asked for.
 	void setLayerOverride(PanelLayer layer);
 
+	[[nodiscard]] PanelLayer currentLayer() const;
+
+	void setKeyboardFocusMode(quint8 mode);
+	[[nodiscard]] quint8 keyboardFocusMode() const { return this->mKeyboardFocusMode; }
+
 signals:
 	QSDOC_HIDE void anchorsChanged();
 	QSDOC_HIDE void exclusiveZoneChanged();
@@ -177,6 +182,7 @@ private:
 	void updateNativeState();
 	void updateDimensions(bool propagate = true);
 	void updateFocusable();
+	[[nodiscard]] bool shouldAutoFocus() const;
 
 	void finishOpenCloseAnimation();
 
@@ -237,6 +243,7 @@ private:
 	bool mHasMask = false;
 	QRegion mMaskRegion;
 	PanelLayer mLayerOverride = PanelLayer::Top;
+	quint8 mKeyboardFocusMode = 0;
 
 	// clang-format off
 	Q_OBJECT_BINDABLE_PROPERTY_WITH_ARGS(CocoaPanelWindow, bool, bAboveWindows, true, &CocoaPanelWindow::aboveWindowsChanged);

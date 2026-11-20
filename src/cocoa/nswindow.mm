@@ -125,7 +125,7 @@ NSWindow* windowFor(WId view) { return [viewFor(view) window]; }
 CGWindowLevel levelFor(PanelLayer layer) {
 	switch (layer) {
 	case PanelLayer::Desktop: return CGWindowLevelForKey(kCGDesktopWindowLevelKey);
-	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGBackstopMenuLevelKey);
+	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
 	case PanelLayer::Top: return 26; // Above MenuBarAgent (25) on macOS 27 so it renders and receives clicks on top of the menu bar
 	case PanelLayer::Overlay: return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
 	}
@@ -660,7 +660,7 @@ void unfocusPanel() {
 
 void unregisterPanel(WId view) { panelConfigs().remove(view); }
 
-bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask) {
+bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask, bool occluded) {
 	auto pointer = raw;
 	if (auto* screen = window->screen()) {
 		auto rect = screen->geometry();
@@ -672,7 +672,7 @@ bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const 
 
 	auto geometry = window->geometry();
 	auto local = pointer - geometry.topLeft();
-	auto hit = geometry.contains(pointer) && (mask == nullptr || mask->contains(local));
+	auto hit = !occluded && geometry.contains(pointer) && (mask == nullptr || mask->contains(local));
 	auto left = inside && !hit;
 	inside = hit;
 
@@ -703,6 +703,66 @@ bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const 
 	);
 
 	return true;
+}
+
+bool isDesktopOccludedAt(QPoint pointer) {
+	static QPoint lastPoint(-1, -1);
+	static bool lastResult = false;
+	static auto age = QElapsedTimer();
+
+	if (age.isValid() && age.elapsed() < 50 && pointer == lastPoint) {
+		return lastResult;
+	}
+
+	lastPoint = pointer;
+	age.start();
+
+	auto pt = CGPointMake(pointer.x(), pointer.y());
+	auto list = static_cast<CFArrayRef>(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+	    kCGNullWindowID
+	));
+	if (list == nullptr) {
+		lastResult = false;
+		return false;
+	}
+
+	bool occluded = false;
+	auto count = CFArrayGetCount(list);
+	auto myPid = getpid();
+
+	for (CFIndex i = 0; i < count; i++) {
+		auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list, i));
+
+		auto pidNum = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowOwnerPID));
+		pid_t pid = 0;
+		if (pidNum != nullptr) CFNumberGetValue(pidNum, kCFNumberIntType, &pid);
+		if (pid == myPid) continue;
+
+		auto alphaNum = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowAlpha));
+		double alpha = 1.0;
+		if (alphaNum != nullptr) CFNumberGetValue(alphaNum, kCFNumberDoubleType, &alpha);
+		if (alpha <= 0.01) continue;
+
+		auto layerNum = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowLayer));
+		int layer = 0;
+		if (layerNum != nullptr) CFNumberGetValue(layerNum, kCFNumberIntType, &layer);
+		if (layer < -50) continue;
+
+		auto boundsDict = static_cast<CFDictionaryRef>(CFDictionaryGetValue(info, kCGWindowBounds));
+		CGRect bounds = CGRectZero;
+		if (boundsDict != nullptr) CGRectMakeWithDictionaryRepresentation(boundsDict, &bounds);
+		if (bounds.size.width <= 2 || bounds.size.height <= 2) continue;
+
+		if (CGRectContainsPoint(bounds, pt)) {
+			occluded = true;
+			break;
+		}
+	}
+
+	CFRelease(list);
+	lastResult = occluded;
+	return occluded;
 }
 
 bool anyMouseButtonHeld() {

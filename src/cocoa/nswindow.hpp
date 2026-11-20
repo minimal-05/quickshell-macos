@@ -170,7 +170,14 @@ bool syncCaptureInertness();
 /// read as *outside* the dock. @p mask, when given, is the hit-test region in
 /// window coordinates (PanelWindow.mask). @p inside and @p last are the
 /// caller's state for that window. Returns the new inside state.
-bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask = nullptr);
+bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask = nullptr, bool occluded = false);
+
+/// True if any on-screen window belonging to another application covers @p pointer.
+///
+/// Used by the pointer poller when checking bottom- and desktop-layer panels, so
+/// desktop widgets hidden behind ordinary application windows do not receive
+/// synthetic hover moves or take pointer focus.
+bool isDesktopOccludedAt(QPoint pointer);
 
 /// True while any mouse button is down anywhere on the desktop.
 ///
