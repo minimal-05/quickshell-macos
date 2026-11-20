@@ -1,6 +1,7 @@
 #include "nswindow.hpp"
 
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -127,7 +128,7 @@ CGWindowLevel levelFor(PanelLayer layer) {
 	case PanelLayer::Desktop: return CGWindowLevelForKey(kCGDesktopWindowLevelKey);
 	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
 	case PanelLayer::Top: return 26; // Above MenuBarAgent (25) on macOS 27 so it renders and receives clicks on top of the menu bar
-	case PanelLayer::Overlay: return CGShieldingWindowLevel() + 1;
+	case PanelLayer::Overlay: return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
 	}
 
 	return 26;
@@ -135,6 +136,32 @@ CGWindowLevel levelFor(PanelLayer layer) {
 
 static NSRect unconstrainedFrameRect(id, SEL, NSRect frameRect, NSScreen*) {
 	return frameRect;
+}
+
+static IMP originalCanBecomeKeyWindow = nullptr;
+
+static BOOL panelCanBecomeKeyWindow(id self, SEL _cmd) {
+	auto* window = static_cast<NSWindow*>(self);
+	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
+		if (windowFor(it.key()) == window) {
+			return it->focusable ? YES : NO;
+		}
+	}
+	if (originalCanBecomeKeyWindow != nullptr) {
+		return reinterpret_cast<BOOL (*)(id, SEL)>(originalCanBecomeKeyWindow)(self, _cmd);
+	}
+	return YES;
+}
+
+static void ensureKeyWindowSwizzle() {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		Method m = class_getInstanceMethod([NSWindow class], @selector(canBecomeKeyWindow));
+		if (m) {
+			originalCanBecomeKeyWindow = method_getImplementation(m);
+			method_setImplementation(m, (IMP)panelCanBecomeKeyWindow);
+		}
+	});
 }
 
 static void ensureUnconstrainedFrame() {
@@ -227,11 +254,14 @@ void applyConfig(WId view, const PanelConfig& config) {
 	if ([window isKindOfClass:[NSPanel class]]) {
 		auto* panel = static_cast<NSPanel*>(window);
 
-		// Qt preserves this bit across its own styleMask recomputation, so it only
-		// needs to be set once. It lets the panel take keys without activating us.
-		panel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+		if (config.layer == PanelLayer::Overlay) {
+			panel.styleMask &= ~NSWindowStyleMaskNonactivatingPanel;
+			panel.becomesKeyOnlyIfNeeded = NO;
+		} else {
+			panel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+			panel.becomesKeyOnlyIfNeeded = !config.focusable;
+		}
 		panel.hidesOnDeactivate = NO;
-		panel.becomesKeyOnlyIfNeeded = !config.focusable;
 	}
 
 	// A panel that asked for no keyboard focus must be incapable of holding it,
@@ -437,7 +467,18 @@ void ensureObserver() {
 	                  releaseStartupActivation();
 	                  reapplyPanels();
 	                }];
-	[center addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:reapply];
+	[center addObserverForName:NSApplicationDidResignActiveNotification
+	                    object:nil
+	                     queue:nil
+	                usingBlock:^(NSNotification*) {
+	                  for (const auto& cfg : panelConfigs()) {
+	                      if (cfg.layer == PanelLayer::Overlay) {
+	                          [NSApp activateIgnoringOtherApps:YES];
+	                          break;
+	                      }
+	                  }
+	                  reapplyPanels();
+	                }];
 	[center addObserverForName:NSApplicationDidChangeScreenParametersNotification
 	                    object:nil
 	                     queue:nil
@@ -587,9 +628,17 @@ void applyPopupChrome(WId view) {
 void focusPanel(WId view) {
 	auto* window = windowFor(view);
 	if (window == nil) return;
+	ensureKeyWindowSwizzle();
 	if (![window canBecomeKeyWindow]) {
 		logActivation("refused", 0, window);
 		return;
+	}
+
+	auto it = panelConfigs().find(view);
+	if (it != panelConfigs().end() && it->layer == PanelLayer::Overlay) {
+		EnableSecureEventInput();
+		[NSApp activateIgnoringOtherApps:YES];
+		[window makeKeyAndOrderFront:nil];
 	}
 
 	// Only the first panel to take focus records who had it: while the shell is
@@ -644,6 +693,7 @@ void focusPanel(WId view) {
 
 void unfocusPanel() {
 	activationRequested = false;
+	DisableSecureEventInput();
 
 	auto pid = previousFrontmostPid;
 	if (pid == 0) return;
