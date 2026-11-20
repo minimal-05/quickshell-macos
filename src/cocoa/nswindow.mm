@@ -128,7 +128,7 @@ CGWindowLevel levelFor(PanelLayer layer) {
 	case PanelLayer::Desktop: return CGWindowLevelForKey(kCGDesktopWindowLevelKey);
 	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
 	case PanelLayer::Top: return 26; // Above MenuBarAgent (25) on macOS 27 so it renders and receives clicks on top of the menu bar
-	case PanelLayer::Overlay: return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
+	case PanelLayer::Overlay: return CGShieldingWindowLevel() + 1;
 	}
 
 	return 26;
@@ -201,6 +201,9 @@ void applyConfig(WId view, const PanelConfig& config) {
 	window.movableByWindowBackground = NO;
 	if (config.layer == PanelLayer::Overlay) {
 		window.canBecomeVisibleWithoutLogin = YES;
+		window.level = CGShieldingWindowLevel() + 1;
+		window.ignoresMouseEvents = YES;
+		[window orderFrontRegardless];
 	}
 
 	// Hover must not depend on being the active application. A shell process is
@@ -502,6 +505,20 @@ void registerPanel(WId view, PanelLayer layer, bool focusable) {
 
 	panelConfigs().insert(view, config);
 	applyConfig(view, config);
+}
+
+void orderOverlayPanelsFront() {
+	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
+		if (it->layer == PanelLayer::Overlay) {
+			auto* window = windowFor(it.key());
+			if (window != nil) {
+				window.canBecomeVisibleWithoutLogin = YES;
+				window.level = CGShieldingWindowLevel() + 1;
+				window.ignoresMouseEvents = YES;
+				[window orderFrontRegardless];
+			}
+		}
+	}
 }
 
 void setNativeWindowGeometry(WId view, int x, int y, int w, int h) {

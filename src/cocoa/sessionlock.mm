@@ -1,4 +1,5 @@
 #include "sessionlock.hpp"
+#include "nswindow.hpp"
 
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
@@ -21,6 +22,7 @@ SessionLock::SessionLock(QObject* parent): QObject(parent) {
 			                          emit this->isLockedChanged();
 		                          }
 		                          emit this->screenLocked();
+		                          orderOverlayPanelsFront();
 	                          }];
 	this->mDistLockObserver = (void*)[lockObs retain];
 
