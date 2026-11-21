@@ -119,6 +119,51 @@ static int handle_native_dot(bool suppress, bool check_only) {
     return 0;
 }
 
+static pid_t get_exact_attribution_pid(mach_port_t task, uint64_t item) {
+    if (!item || item < 0x100000000) return 0;
+    uint64_t act = read_ptr(task, item + 16);
+    if (!act || act < 0x100000000) return 0;
+
+    uint64_t ent = read_ptr(task, act + 24);
+    if (!ent || ent < 0x100000000) return 0;
+
+    uint64_t exec = read_ptr(task, ent + 16);
+    if (!exec || exec < 0x100000000) return 0;
+
+    uint64_t token_obj = read_ptr(task, exec + 48);
+    if (!token_obj || token_obj < 0x100000000) return 0;
+
+    uint32_t token[8];
+    mach_vm_size_t outsz = 0;
+    if (mach_vm_read_overwrite(task, token_obj + 8, sizeof(token), (mach_vm_address_t)token, &outsz) == KERN_SUCCESS) {
+        pid_t p = (pid_t)token[5];
+        if (p > 0 && p < 100000) return p;
+    }
+    return 0;
+}
+
+static std::vector<pid_t> parse_stlist_data(mach_port_t task, uint64_t list_addr) {
+    std::vector<pid_t> pids;
+    if (!list_addr || list_addr < 0x100000000) return pids;
+
+    uint64_t objects_arr = read_ptr(task, list_addr + 8);
+    if (!objects_arr || objects_arr < 0x100000000) return pids;
+
+    uint64_t buffer = read_ptr(task, objects_arr + 16);
+    if (!buffer || buffer < 0x100000000) return pids;
+
+    uint32_t count = (uint32_t)read_ptr(task, objects_arr + 32);
+    if (count > 32) count = 32;
+
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t item = read_ptr(task, buffer + i * 8);
+        if (!item || item < 0x100000000) break;
+        pid_t p = get_exact_attribution_pid(task, item);
+        if (p > 0) pids.push_back(p);
+    }
+    return pids;
+}
+
 static bool isAnyMicRunning() {
     AudioObjectPropertyAddress devsAddr = {
         .mSelector = kAudioHardwarePropertyDevices,
@@ -167,38 +212,6 @@ static bool isAnyCameraRunning() {
     return false;
 }
 
-static pid_t extract_pid_from_attribution(mach_port_t task, uint64_t attribution_obj) {
-    if (!attribution_obj) return 0;
-    // An attribution object is around 64-128 bytes and contains pointers to activityAttribution, etc.
-    // Read up to 256 bytes and look for an audit_token_t (pattern of uid: auid=502, euid=502, etc.)
-    uint32_t buf[64];
-    mach_vm_size_t outsz = 0;
-    if (mach_vm_read_overwrite(task, attribution_obj, sizeof(buf), (mach_vm_address_t)buf, &outsz) != KERN_SUCCESS) return 0;
-
-    for (size_t i = 0; i < 56; i++) {
-        if (buf[i] == 502 && buf[i+1] == 502 && buf[i+2] == 20 && buf[i+3] == 502 && buf[i+4] == 20) {
-            pid_t p = (pid_t)buf[i+5];
-            if (p > 0 && p < 100000) return p;
-        }
-    }
-
-    // Try reading referenced pointers
-    for (size_t i = 0; i < 8; i++) {
-        uint64_t ref = read_ptr(task, attribution_obj + i * 8);
-        if (ref > 0x100000000 && ref < 0x2000000000) {
-            if (mach_vm_read_overwrite(task, ref, sizeof(buf), (mach_vm_address_t)buf, &outsz) == KERN_SUCCESS) {
-                for (size_t j = 0; j < 56; j++) {
-                    if (buf[j] == 502 && buf[j+1] == 502 && buf[j+2] == 20 && buf[j+3] == 502 && buf[j+4] == 20) {
-                        pid_t p = (pid_t)buf[j+5];
-                        if (p > 0 && p < 100000) return p;
-                    }
-                }
-            }
-        }
-    }
-    return 0;
-}
-
 int main(int argc, char **argv) {
     if (argc > 1) {
         if (strcmp(argv[1], "--suppress-native") == 0) {
@@ -211,9 +224,6 @@ int main(int argc, char **argv) {
     }
 
     @autoreleasepool {
-        bool mic_hardware_active = isAnyMicRunning();
-        bool cam_hardware_active = isAnyCameraRunning();
-
         std::vector<std::string> mic_names;
         std::vector<std::string> cam_names;
         std::vector<std::string> screen_names;
@@ -282,69 +292,18 @@ int main(int argc, char **argv) {
             return "";
         };
 
-        // 1. Process Microphones
-        if (mic_hardware_active) {
-            std::set<pid_t> mic_pids;
-            if (domain7_data && task != MACH_PORT_NULL) {
-                uint64_t micList = read_ptr(task, domain7_data + 8);
-                uint64_t micArr = read_ptr(task, micList + 8);
-                uint64_t micCount = (read_ptr(task, micArr + 24) >> 32);
-                if (micCount == 0) micCount = read_ptr(task, micArr + 8);
-                if (micCount > 0 && micCount < 32) {
-                    uint64_t elems = read_ptr(task, micArr + 16);
-                    for (uint64_t i = 0; i < micCount; i++) {
-                        uint64_t obj = read_ptr(task, elems + i * 8);
-                        pid_t p = extract_pid_from_attribution(task, obj);
-                        if (p > 0) mic_pids.insert(p);
-                    }
-                }
-            }
-
-            if (mic_pids.empty()) {
-                // CoreAudio fallback
-                FILE *fp = popen("lsof -F p /System/Library/Components/CoreAudio.component/Contents/MacOS/CoreAudio 2>/dev/null", "r");
-                if (fp) {
-                    char line[64];
-                    while (fgets(line, sizeof(line), fp)) {
-                        if (line[0] == 'p') {
-                            pid_t p = atoi(line + 1);
-                            std::string appName = resolvePid(p);
-                            if (!appName.empty() && appName != "Telegram") {
-                                mic_pids.insert(p);
-                            }
-                        }
-                    }
-                    pclose(fp);
-                }
-            }
-
+        if (domain7_data && task != MACH_PORT_NULL) {
+            // 1. Microphone attributions from systemstatusd domain 7
+            std::vector<pid_t> mic_pids = parse_stlist_data(task, read_ptr(task, domain7_data + 8));
             for (pid_t p : mic_pids) {
                 std::string n = resolvePid(p);
                 if (!n.empty() && std::find(mic_names.begin(), mic_names.end(), n) == mic_names.end()) {
                     mic_names.push_back(n);
                 }
             }
-            if (mic_names.empty()) mic_names.push_back("Microphone");
-        }
 
-        // 2. Process Cameras
-        if (cam_hardware_active) {
-            std::set<pid_t> cam_pids;
-            if (domain7_data && task != MACH_PORT_NULL) {
-                uint64_t camList = read_ptr(task, domain7_data + 32);
-                uint64_t camArr = read_ptr(task, camList + 8);
-                uint64_t camCount = (read_ptr(task, camArr + 24) >> 32);
-                if (camCount == 0) camCount = read_ptr(task, camArr + 8);
-                if (camCount > 0 && camCount < 32) {
-                    uint64_t elems = read_ptr(task, camArr + 16);
-                    for (uint64_t i = 0; i < camCount; i++) {
-                        uint64_t obj = read_ptr(task, elems + i * 8);
-                        pid_t p = extract_pid_from_attribution(task, obj);
-                        if (p > 0) cam_pids.insert(p);
-                    }
-                }
-            }
-
+            // 2. Camera attributions from systemstatusd domain 7
+            std::vector<pid_t> cam_pids = parse_stlist_data(task, read_ptr(task, domain7_data + 32));
             for (pid_t p : cam_pids) {
                 std::string n = resolvePid(p);
                 if (!n.empty() && std::find(cam_names.begin(), cam_names.end(), n) == cam_names.end()) {
@@ -352,38 +311,49 @@ int main(int argc, char **argv) {
                 }
             }
 
-            if (cam_names.empty()) {
-                // Check running camera apps
-                for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
-                    NSString *bid = [app bundleIdentifier];
-                    if ([bid isEqualToString:@"com.apple.FaceTime"] ||
-                        [bid isEqualToString:@"com.apple.PhotoBooth"] ||
-                        [bid isEqualToString:@"us.zoom.xos"]) {
-                        if (!app.isHidden) cam_names.push_back([app.localizedName UTF8String]);
-                    }
+            // 3. Screen capture attributions from systemstatusd domain 7
+            std::vector<pid_t> sc_pids = parse_stlist_data(task, read_ptr(task, domain7_data + 40));
+            for (pid_t p : sc_pids) {
+                std::string n = resolvePid(p);
+                if (!n.empty() && std::find(screen_names.begin(), screen_names.end(), n) == screen_names.end()) {
+                    screen_names.push_back(n);
                 }
-                if (cam_names.empty()) cam_names.push_back("Camera");
             }
         }
 
-        // 3. Process Screen Capture
-        if (domain7_data && task != MACH_PORT_NULL) {
-            uint64_t scList = read_ptr(task, domain7_data + 40);
-            uint64_t scArr = read_ptr(task, scList + 8);
-            uint64_t scCount = (read_ptr(task, scArr + 24) >> 32);
-            if (scCount == 0) scCount = read_ptr(task, scArr + 8);
-            if (scCount > 0 && scCount < 32) {
-                uint64_t elems = read_ptr(task, scArr + 16);
-                for (uint64_t i = 0; i < scCount; i++) {
-                    uint64_t obj = read_ptr(task, elems + i * 8);
-                    pid_t p = extract_pid_from_attribution(task, obj);
-                    std::string n = resolvePid(p);
-                    if (!n.empty() && std::find(screen_names.begin(), screen_names.end(), n) == screen_names.end()) {
-                        screen_names.push_back(n);
+        // Camera fallback: if hardware camera is active or a known camera app is running and frontmost
+        if (cam_names.empty() && isAnyCameraRunning()) {
+            for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+                NSString *bid = [app bundleIdentifier];
+                if ([bid isEqualToString:@"com.apple.PhotoBooth"] ||
+                    [bid isEqualToString:@"com.apple.FaceTime"] ||
+                    [bid isEqualToString:@"us.zoom.xos"]) {
+                    if (!app.isHidden) {
+                        cam_names.push_back([app.localizedName UTF8String]);
                     }
                 }
-                if (screen_names.empty()) screen_names.push_back("Screen Recording");
             }
+            if (cam_names.empty()) cam_names.push_back("Camera");
+        }
+
+        // Hardware audio fallback if systemstatusd didn't have attribution yet
+        if (mic_names.empty() && isAnyMicRunning()) {
+            FILE *fp = popen("lsof -F p /System/Library/Components/CoreAudio.component/Contents/MacOS/CoreAudio 2>/dev/null", "r");
+            if (fp) {
+                char line[64];
+                while (fgets(line, sizeof(line), fp)) {
+                    if (line[0] == 'p') {
+                        pid_t p = atoi(line + 1);
+                        std::string appName = resolvePid(p);
+                        if (!appName.empty() && appName != "Telegram" &&
+                            std::find(mic_names.begin(), mic_names.end(), appName) == mic_names.end()) {
+                            mic_names.push_back(appName);
+                        }
+                    }
+                }
+                pclose(fp);
+            }
+            if (mic_names.empty()) mic_names.push_back("Microphone");
         }
 
         if (task != MACH_PORT_NULL) {

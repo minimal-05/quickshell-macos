@@ -42,6 +42,8 @@
 	<string>Quickshell controls other applications (volume, media, windows) through Apple Events.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Quickshell records the microphone when you start a screen recording with audio.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Quickshell monitors active camera sensors for the privacy indicator.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Quickshell lists and connects Bluetooth devices from the sidebar.</string>
 	<key>NSScreenCaptureUsageDescription</key>
