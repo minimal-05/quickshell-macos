@@ -269,7 +269,6 @@ void applyConfig(WId view, const PanelConfig& config) {
 	if (config.layer == PanelLayer::Overlay) {
 		window.canBecomeVisibleWithoutLogin = YES;
 		window.level = CGShieldingWindowLevel() + 1;
-		window.ignoresMouseEvents = YES;
 		addWindowToOverlaySpace((uint32_t)window.windowNumber);
 		[window orderFrontRegardless];
 	}
@@ -582,7 +581,6 @@ void orderOverlayPanelsFront() {
 			if (window != nil && [window isVisible]) {
 				window.canBecomeVisibleWithoutLogin = YES;
 				window.level = CGShieldingWindowLevel() + 1;
-				window.ignoresMouseEvents = YES;
 				addWindowToOverlaySpace((uint32_t)window.windowNumber);
 				[window orderFrontRegardless];
 			}
