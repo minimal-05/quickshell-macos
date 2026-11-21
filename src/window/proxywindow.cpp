@@ -664,7 +664,9 @@ void ProxyWindowBase::onPolished() {
 		}
 
 		this->window->setFlag(Qt::WindowTransparentForInput, this->mMask != nullptr && mask.isEmpty());
+#ifndef Q_OS_MACOS
 		this->window->setMask(mask);
+#endif
 
 		this->pendingPolish.inputMask = false;
 	}
