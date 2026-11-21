@@ -54,6 +54,10 @@ Singleton {
     readonly property var cameraApps: Privacy.cameraApps
     readonly property var screenApps: Privacy.screenApps
     readonly property var audioApps: Privacy.audioApps
+    readonly property bool nativeSuppressed: Privacy.nativeSuppressed
+    function setNativeSuppressed(suppressed: bool): void {
+        Privacy.nativeSuppressed = suppressed;
+    }
 
     property PwNode defaultAudioSink: null
     property PwNode defaultAudioSource: null

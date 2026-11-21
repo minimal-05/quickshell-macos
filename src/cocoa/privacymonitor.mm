@@ -55,6 +55,7 @@ public:
 	bool cameraLive = false;
 	bool screenLive = false;
 	bool audioLive = false;
+	bool nativeSuppressed = false;
 
 	QStringList micApps;
 	QStringList cameraApps;
@@ -63,6 +64,17 @@ public:
 
 	QsPrivacyObserver* observer = nil;
 	std::vector<AudioDeviceID> monitoredAudioDevices;
+
+	void checkInitialNativeSuppressed() {
+		FILE* fp = popen("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe --status-native 2>/dev/null", "r");
+		if (fp) {
+			char buf[64] = {0};
+			if (fgets(buf, sizeof(buf), fp)) {
+				nativeSuppressed = (strstr(buf, "suppressed") != nullptr);
+			}
+			pclose(fp);
+		}
+	}
 
 	void setupSocket() {
 		socket = new QLocalSocket(q);
@@ -519,6 +531,7 @@ namespace qs::cocoa {
 Privacy::Privacy(QObject* parent)
     : QObject(parent), d(new PrivacyPrivate) {
 	d->q = this;
+	d->checkInitialNativeSuppressed();
 	d->setupSocket();
 	d->setupInProcessFallback();
 }
@@ -533,6 +546,18 @@ bool Privacy::cameraLive() const { return d->cameraLive; }
 bool Privacy::screenLive() const { return d->screenLive; }
 bool Privacy::audioLive() const { return d->audioLive; }
 bool Privacy::active() const { return d->micLive || d->cameraLive || d->screenLive || d->audioLive; }
+bool Privacy::nativeSuppressed() const { return d->nativeSuppressed; }
+
+void Privacy::setNativeSuppressed(bool suppressed) {
+	if (suppressed == d->nativeSuppressed) return;
+	d->nativeSuppressed = suppressed;
+	if (suppressed) {
+		system("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe --suppress-native 2>/dev/null");
+	} else {
+		system("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe --restore-native 2>/dev/null");
+	}
+	emit this->nativeSuppressedChanged();
+}
 
 QStringList Privacy::micApps() const { return d->micApps; }
 QStringList Privacy::cameraApps() const { return d->cameraApps; }

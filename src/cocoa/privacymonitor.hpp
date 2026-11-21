@@ -29,6 +29,7 @@ class Privacy: public QObject {
 	Q_PROPERTY(QStringList audioApps READ audioApps NOTIFY privacyChanged);
 
 	Q_PROPERTY(QString summary READ summary NOTIFY privacyChanged);
+	Q_PROPERTY(bool nativeSuppressed READ nativeSuppressed WRITE setNativeSuppressed NOTIFY nativeSuppressedChanged);
 
 public:
 	explicit Privacy(QObject* parent = nullptr);
@@ -40,6 +41,9 @@ public:
 	[[nodiscard]] bool screenLive() const;
 	[[nodiscard]] bool audioLive() const;
 	[[nodiscard]] bool active() const;
+	[[nodiscard]] bool nativeSuppressed() const;
+
+	Q_INVOKABLE void setNativeSuppressed(bool suppressed);
 
 	[[nodiscard]] QStringList micApps() const;
 	[[nodiscard]] QStringList cameraApps() const;
@@ -50,6 +54,7 @@ public:
 
 signals:
 	void privacyChanged();
+	void nativeSuppressedChanged();
 
 private:
 	PrivacyPrivate* d;
