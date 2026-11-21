@@ -234,7 +234,9 @@ public:
 			proc_pidpath(p, path, sizeof(path));
 			proc_name(p, name, sizeof(name));
 
+			if (strstr(path, "quickshell") || strstr(path, "Quickshell")) continue;
 			if (strstr(path, "ContinuityCaptureAgent")) continue;
+			if (strstr(path, "Telegram")) continue;
 
 			if (strstr(path, "com.apple.WebKit.GPU")) {
 				hasWebKitGpu = true;
@@ -295,9 +297,16 @@ public:
 		return true;
 	}
 
-	void checkCameraDevices() {
+	void pollPrivacy() {
 		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
 		if (queryPrivacyProbe()) return;
+		checkCameraDevices();
+		checkAudioDevices();
+		checkScreenCapture();
+	}
+
+	void checkCameraDevices() {
+		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
 
 		AVCaptureDeviceDiscoverySession* session = [AVCaptureDeviceDiscoverySession
 		    discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal]
@@ -324,7 +333,6 @@ public:
 
 	void checkAudioDevices() {
 		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
-		if (queryPrivacyProbe()) return;
 
 		AudioObjectPropertyAddress devsAddr = {
 			.mSelector = kAudioHardwarePropertyDevices,
@@ -458,17 +466,13 @@ public:
 		}
 
 		// Immediate check on startup
-		checkCameraDevices();
-		checkAudioDevices();
-		checkScreenCapture();
+		pollPrivacy();
 
 		// Safety net polling timer (500 ms)
 		pollTimer = new QTimer(q);
 		pollTimer->setInterval(500);
 		QObject::connect(pollTimer, &QTimer::timeout, q, [this] {
-			checkCameraDevices();
-			checkAudioDevices();
-			checkScreenCapture();
+			pollPrivacy();
 		});
 		pollTimer->start();
 	}
