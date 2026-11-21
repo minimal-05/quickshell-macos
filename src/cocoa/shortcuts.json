@@ -33,7 +33,7 @@
   "quickshell:cheatsheetClose": "",
   "quickshell:overlayToggle": "ctrl+alt+cmd+w",
   "quickshell:toggleLightDark": "ctrl+alt+cmd+d",
-  "quickshell:lock": "ctrl+alt+cmd+l",
+  "quickshell:lock": ["ctrl+cmd+q", "ctrl+alt+cmd+l"],
   "quickshell:lockFocus": "",
   "quickshell:regionScreenshot": "ctrl+alt+cmd+shift+s",
   "quickshell:fullscreenScreenshot": "ctrl+alt+cmd+shift+x",
