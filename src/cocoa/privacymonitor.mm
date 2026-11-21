@@ -4,6 +4,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AppKit/AppKit.h>
+#import <mach/mach.h>
+#import <mach/mach_vm.h>
+#import <libproc.h>
 
 #include <qjsondocument.h>
 #include <qjsonobject.h>
@@ -11,6 +14,8 @@
 #include <qlocalsocket.h>
 #include <qtimer.h>
 #include <vector>
+#include <set>
+#include <string>
 
 namespace qs::cocoa {
 class PrivacyPrivate;
@@ -23,6 +28,21 @@ class PrivacyPrivate;
 namespace qs::cocoa {
 
 static const char* SOCKET_PATH = "/tmp/sekaipop_privacy.socket";
+
+static pid_t find_systemstatusd_pid() {
+	pid_t pids[1024];
+	int bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids));
+	if (bytes <= 0) return 0;
+	int count = bytes / static_cast<int>(sizeof(pid_t));
+	for (int i = 0; i < count; i++) {
+		if (pids[i] <= 0 || pids[i] == getpid()) continue;
+		char path_buf[PROC_PIDPATHINFO_MAXSIZE];
+		if (proc_pidpath(pids[i], path_buf, sizeof(path_buf)) > 0) {
+			if (strstr(path_buf, "systemstatusd")) return pids[i];
+		}
+	}
+	return 0;
+}
 
 class PrivacyPrivate {
 public:
@@ -140,24 +160,107 @@ public:
 	}
 
 	QStringList resolveActiveMicApps() {
-		// Identify running apps likely using the microphone
+		std::set<pid_t> pids;
+		uid_t currentUid = getuid();
+
+		// Method 1: Scan systemstatusd's in-memory audit tokens for active recording sessions
+		pid_t status_pid = find_systemstatusd_pid();
+		if (status_pid > 0) {
+			mach_port_t task = MACH_PORT_NULL;
+			if (task_for_pid(mach_task_self(), status_pid, &task) == KERN_SUCCESS && task != MACH_PORT_NULL) {
+				mach_vm_address_t scan_addr = 0;
+				mach_vm_size_t scan_size = 0;
+				vm_region_basic_info_data_64_t info;
+				mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+				mach_port_t obj;
+
+				while (mach_vm_region(task, &scan_addr, &scan_size, VM_REGION_BASIC_INFO_64,
+				                      (vm_region_info_t)&info, &count, &obj) == KERN_SUCCESS) {
+					if ((info.protection & VM_PROT_READ) && (info.protection & VM_PROT_WRITE) && scan_size < 5*1024*1024) {
+						vm_offset_t data = 0;
+						mach_msg_type_number_t data_cnt = 0;
+						if (mach_vm_read(task, scan_addr, scan_size, &data, &data_cnt) == KERN_SUCCESS) {
+							const auto* u32 = reinterpret_cast<const uint32_t*>(data);
+							size_t n = data_cnt / 4;
+							for (size_t i = 0; i < n - 8; i++) {
+								if (u32[i] == currentUid && u32[i+1] == currentUid && u32[i+2] == 20 && u32[i+3] == currentUid && u32[i+4] == 20) {
+									auto p = static_cast<pid_t>(u32[i+5]);
+									if (p > 0 && p < 100000 && p != getpid() && p != status_pid) {
+										pids.insert(p);
+									}
+								}
+							}
+							vm_deallocate(mach_task_self(), data, data_cnt);
+						}
+					}
+					scan_addr += scan_size;
+				}
+				mach_port_deallocate(mach_task_self(), task);
+			}
+		}
+
+		// Method 2: If task_for_pid not available, scan user processes mapping CoreAudio.component
+		if (pids.empty()) {
+			FILE* fp = popen("lsof -u $(id -u) 2>/dev/null | grep -E 'CoreAudio\\.component/Contents/MacOS/CoreAudio' | awk '{print $2}' | sort -u", "r");
+			if (fp) {
+				char line[64];
+				while (fgets(line, sizeof(line), fp)) {
+					pid_t p = atoi(line);
+					if (p > 0 && p != getpid()) pids.insert(p);
+				}
+				pclose(fp);
+			}
+		}
+
+		QStringList names;
+		for (pid_t p : pids) {
+			char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+			char name[256] = {0};
+			proc_pidpath(p, path, sizeof(path));
+			proc_name(p, name, sizeof(name));
+
+			if (strstr(path, "ContinuityCaptureAgent")) continue;
+
+			if (strstr(path, "com.apple.WebKit.GPU")) {
+				if (!names.contains("Safari")) names.append("Safari");
+				continue;
+			}
+
+			NSRunningApplication* app = [NSRunningApplication runningApplicationWithProcessIdentifier:p];
+			if (app && app.localizedName) {
+				QString n = QString::fromNSString(app.localizedName);
+				if (!names.contains(n)) names.append(n);
+			} else if (name[0]) {
+				QString n = QString::fromUtf8(name);
+				if (!names.contains(n)) names.append(n);
+			}
+		}
+
+		if (names.isEmpty()) names.append("Microphone");
+		return names;
+	}
+
+	QStringList resolveActiveCameraApps() {
+		// Identify running camera applications
 		for (NSRunningApplication* app in [[NSWorkspace sharedWorkspace] runningApplications]) {
 			NSString* bid = [app bundleIdentifier];
-			if ([bid isEqualToString:@"com.apple.Safari"] ||
-			    [bid isEqualToString:@"com.apple.FaceTime"] ||
-			    [bid isEqualToString:@"com.hnc.Discord"] ||
+			if ([bid isEqualToString:@"com.apple.FaceTime"] ||
+			    [bid isEqualToString:@"com.apple.PhotoBooth"] ||
 			    [bid isEqualToString:@"us.zoom.xos"] ||
+			    [bid isEqualToString:@"com.microsoft.teams2"] ||
 			    [bid isEqualToString:@"com.google.Chrome"] ||
 			    [bid isEqualToString:@"org.mozilla.firefox"] ||
-			    [bid isEqualToString:@"com.apple.QuickTimePlayerX"]) {
-				return QStringList{QString::fromNSString(app.localizedName)};
+			    [bid isEqualToString:@"com.obsproject.obs-studio"]) {
+				if (!app.isHidden) {
+					return QStringList{QString::fromNSString(app.localizedName)};
+				}
 			}
 		}
 		NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
 		if (front && front.localizedName) {
 			return QStringList{QString::fromNSString(front.localizedName)};
 		}
-		return QStringList{"Microphone"};
+		return QStringList{"Camera"};
 	}
 
 	void checkCameraDevices() {
@@ -168,17 +271,20 @@ public:
 		                          mediaType:AVMediaTypeVideo
 		                           position:AVCaptureDevicePositionUnspecified];
 		bool anyInUse = false;
-		QStringList activeCams;
 		for (AVCaptureDevice* d in session.devices) {
 			if ([d isInUseByAnotherApplication]) {
 				anyInUse = true;
-				activeCams.append(QString::fromNSString(d.localizedName));
+				break;
 			}
 		}
 
-		if (anyInUse != cameraLive || activeCams != cameraApps) {
+		if (anyInUse != cameraLive) {
 			cameraLive = anyInUse;
-			cameraApps = activeCams;
+			if (anyInUse) {
+				cameraApps = resolveActiveCameraApps();
+			} else {
+				cameraApps.clear();
+			}
 			emit q->privacyChanged();
 		}
 	}
@@ -226,10 +332,43 @@ public:
 			micLive = anyRunning;
 			if (anyRunning) {
 				micApps = resolveActiveMicApps();
-				if (micApps.isEmpty()) micApps = QStringList{"Microphone"};
 			} else {
 				micApps.clear();
 			}
+			emit q->privacyChanged();
+		} else if (anyRunning && (micApps.isEmpty() || micApps == QStringList{"Microphone"})) {
+			// Refine app identity if previously generic
+			QStringList resolved = resolveActiveMicApps();
+			if (resolved != micApps && resolved != QStringList{"Microphone"}) {
+				micApps = resolved;
+				emit q->privacyChanged();
+			}
+		}
+	}
+
+	void checkScreenCapture() {
+		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
+
+		bool screenActive = false;
+		QStringList activeScreens;
+
+		for (NSRunningApplication* app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+			NSString* bid = app.bundleIdentifier;
+			NSString* name = app.localizedName;
+			if ([bid isEqualToString:@"com.obsproject.obs-studio"] ||
+			    [bid isEqualToString:@"com.apple.QuickTimePlayerX"] ||
+			    [bid isEqualToString:@"com.apple.screencapture"] ||
+			    [name containsString:@"Screen Recorder"]) {
+				screenActive = true;
+				if (name && !activeScreens.contains(QString::fromNSString(name))) {
+					activeScreens.append(QString::fromNSString(name));
+				}
+			}
+		}
+
+		if (screenActive != screenLive || activeScreens != screenApps) {
+			screenLive = screenActive;
+			screenApps = activeScreens;
 			emit q->privacyChanged();
 		}
 	}
@@ -287,6 +426,7 @@ public:
 		// Immediate check on startup
 		checkCameraDevices();
 		checkAudioDevices();
+		checkScreenCapture();
 
 		// Safety net polling timer (500 ms)
 		pollTimer = new QTimer(q);
@@ -294,6 +434,7 @@ public:
 		QObject::connect(pollTimer, &QTimer::timeout, q, [this] {
 			checkCameraDevices();
 			checkAudioDevices();
+			checkScreenCapture();
 		});
 		pollTimer->start();
 	}
