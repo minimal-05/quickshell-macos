@@ -264,6 +264,16 @@ void dispatchModifier(quint32 mod, bool pressed, bool tapSuccess = true) {
 	}
 }
 
+void dispatchNamedChord(const QString& appid, const QString& name, bool pressed) {
+	for (auto* instance: QList<Hotkeys*>(instances())) {
+		if (pressed) {
+			emit instance->pressed(appid, name);
+		} else {
+			emit instance->released(appid, name);
+		}
+	}
+}
+
 CGEventRef modifierTapCallback(
     CGEventTapProxy /*proxy*/,
     CGEventType type,
@@ -275,6 +285,15 @@ CGEventRef modifierTapCallback(
 			CGEventTapEnable(sModifierTap, true);
 		}
 		return event;
+	}
+
+	if (type == kCGEventKeyDown) {
+		const int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+		const CGEventFlags flags = CGEventGetFlags(event);
+		if (keycode == 12 && (flags & kCGEventFlagMaskCommand) && (flags & kCGEventFlagMaskControl)) {
+			dispatchNamedChord("quickshell", "lock", true);
+			return nullptr;
+		}
 	}
 
 	if (type == kCGEventKeyDown ||
@@ -364,7 +383,7 @@ void startModifierTap() {
 	auto tap = CGEventTapCreate(
 	    kCGSessionEventTap,
 	    kCGHeadInsertEventTap,
-	    kCGEventTapOptionListenOnly,
+	    kCGEventTapOptionDefault,
 	    mask,
 	    modifierTapCallback,
 	    nullptr

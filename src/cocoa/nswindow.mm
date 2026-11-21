@@ -567,7 +567,7 @@ void orderOverlayPanelsFront() {
 	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
 		if (it->layer == PanelLayer::Overlay) {
 			auto* window = windowFor(it.key());
-			if (window != nil && [window isVisible]) {
+			if (window != nil) {
 				window.canBecomeVisibleWithoutLogin = YES;
 				window.level = CGShieldingWindowLevel() + 1;
 				addWindowToOverlaySpace((uint32_t)window.windowNumber);
