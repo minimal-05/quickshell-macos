@@ -34,6 +34,7 @@ SessionLock::SessionLock(QObject* parent): QObject(parent) {
 			                            this->mIsLocked = false;
 			                            emit this->isLockedChanged();
 		                            }
+		                            releaseLockActivation();
 		                            emit this->screenUnlocked();
 	                            }];
 	this->mDistUnlockObserver = (void*)[unlockObs retain];

@@ -537,18 +537,7 @@ void ensureObserver() {
 	                  releaseStartupActivation();
 	                  reapplyPanels();
 	                }];
-	[center addObserverForName:NSApplicationDidResignActiveNotification
-	                    object:nil
-	                     queue:nil
-	                usingBlock:^(NSNotification*) {
-	                  for (const auto& cfg : panelConfigs()) {
-	                      if (cfg.layer == PanelLayer::Overlay) {
-	                          [NSApp activateIgnoringOtherApps:YES];
-	                          break;
-	                      }
-	                  }
-	                  reapplyPanels();
-	                }];
+	[center addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:reapply];
 	[center addObserverForName:NSApplicationDidChangeScreenParametersNotification
 	                    object:nil
 	                     queue:nil
@@ -585,6 +574,28 @@ void orderOverlayPanelsFront() {
 				[window orderFrontRegardless];
 			}
 		}
+	}
+}
+
+void releaseLockActivation() {
+	while (DisableSecureEventInput() == noErr) {}
+
+	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
+		if (it->layer == PanelLayer::Overlay) {
+			auto* window = windowFor(it.key());
+			if (window != nil) {
+				removeWindowFromOverlaySpace((uint32_t)window.windowNumber);
+			}
+		}
+	}
+
+	activationRequested = false;
+	auto pid = previousFrontmostPid;
+	previousFrontmostPid = 0;
+	if (pid != 0 && handActivationTo(pid)) {
+		logActivation("returned after lock", pid, NSApp.keyWindow);
+	} else {
+		[NSApp deactivate];
 	}
 }
 
@@ -720,7 +731,6 @@ void focusPanel(WId view) {
 
 	auto it = panelConfigs().find(view);
 	if (it != panelConfigs().end() && it->layer == PanelLayer::Overlay) {
-		EnableSecureEventInput();
 		[NSApp activateIgnoringOtherApps:YES];
 		[window makeKeyAndOrderFront:nil];
 	}

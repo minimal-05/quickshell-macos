@@ -62,6 +62,9 @@ void registerPanel(WId view, PanelLayer layer, bool focusable);
 /// Force all overlay layer panels to the front above the loginwindow shield.
 void orderOverlayPanelsFront();
 
+/// Release lock activation, drain secure event input, and hand focus back to the user session.
+void releaseLockActivation();
+
 /// Explicitly position the native NSWindow in display coordinates, bypassing
 /// Qt Cocoa platform plugin's menu bar clamping.
 void setNativeWindowGeometry(WId view, int x, int y, int w, int h);
