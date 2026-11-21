@@ -702,6 +702,12 @@ void applyPopupChrome(WId view) {
 	window.backgroundColor = NSColor.clearColor;
 	window.hasShadow = NO;
 
+	auto behavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+	              | NSWindowCollectionBehaviorStationary
+	              | NSWindowCollectionBehaviorIgnoresCycle
+	              | NSWindowCollectionBehaviorFullScreenAuxiliary;
+	if (window.collectionBehavior != behavior) window.collectionBehavior = behavior;
+
 	// Qt backs a popup with a QNSPanel but leaves out the one bit that lets a
 	// panel take a click without its application activating first. A shell is an
 	// accessory that never activates, so a press on a dock window preview went
@@ -718,6 +724,9 @@ void applyPopupChrome(WId view) {
 	}
 
 	window.acceptsMouseMovedEvents = YES;
+	if (!window.isVisible) {
+		[window orderFrontRegardless];
+	}
 }
 
 void focusPanel(WId view) {

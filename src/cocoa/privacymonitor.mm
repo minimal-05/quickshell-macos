@@ -201,18 +201,21 @@ public:
 
 		// Method 2: If task_for_pid not available, scan user processes mapping CoreAudio.component
 		if (pids.empty()) {
-			FILE* fp = popen("lsof -u $(id -u) 2>/dev/null | grep -E 'CoreAudio\\.component/Contents/MacOS/CoreAudio' | awk '{print $2}' | sort -u", "r");
+			FILE* fp = popen("lsof -F p /System/Library/Components/CoreAudio.component/Contents/MacOS/CoreAudio 2>/dev/null", "r");
 			if (fp) {
 				char line[64];
 				while (fgets(line, sizeof(line), fp)) {
-					pid_t p = atoi(line);
-					if (p > 0 && p != getpid()) pids.insert(p);
+					if (line[0] == 'p') {
+						pid_t p = atoi(line + 1);
+						if (p > 0 && p != getpid()) pids.insert(p);
+					}
 				}
 				pclose(fp);
 			}
 		}
 
 		QStringList names;
+		bool hasWebKitGpu = false;
 		for (pid_t p : pids) {
 			char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
 			char name[256] = {0};
@@ -222,7 +225,7 @@ public:
 			if (strstr(path, "ContinuityCaptureAgent")) continue;
 
 			if (strstr(path, "com.apple.WebKit.GPU")) {
-				if (!names.contains("Safari")) names.append("Safari");
+				hasWebKitGpu = true;
 				continue;
 			}
 
@@ -236,6 +239,9 @@ public:
 			}
 		}
 
+		if (names.isEmpty() && hasWebKitGpu) {
+			names.append("Safari");
+		}
 		if (names.isEmpty()) names.append("Microphone");
 		return names;
 	}
