@@ -16,6 +16,7 @@ qt_add_library(quickshell-cocoa STATIC
 	mediakeys.mm
 	colorprofile.mm
 	sessionlock.mm
+	privacymonitor.mm
 )
 
 qt_add_qml_module(quickshell-cocoa
@@ -37,7 +38,7 @@ add_library(quickshell-cocoa-init OBJECT init.cpp)
 target_link_libraries(quickshell-cocoa PRIVATE Qt::Quick
 	"-framework AppKit" "-framework QuartzCore" "-framework CoreAudio" "-framework AudioToolbox"
 	"-framework CoreLocation" "-framework IOKit" "-framework CoreGraphics" "-framework Carbon"
-	"-framework ApplicationServices" "-framework ColorSync")
+	"-framework ApplicationServices" "-framework ColorSync" "-framework AVFoundation")
 target_link_libraries(quickshell-cocoa-init PRIVATE Qt::Quick Qt::Qml "-framework AppKit")
 
 target_link_libraries(quickshell PRIVATE quickshell-cocoaplugin quickshell-cocoa-init)
