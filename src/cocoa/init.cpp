@@ -112,7 +112,13 @@ public:
 
 	bool eventFilter(QObject* object, QEvent* event) override {
 		switch (event->type()) {
-		case QEvent::Show:
+		case QEvent::PlatformSurface:
+			if (static_cast<QPlatformSurfaceEvent*>(event)->surfaceEventType()
+			    != QPlatformSurfaceEvent::SurfaceCreated)
+			{
+				return false;
+			}
+			break;
 		case QEvent::Expose: break;
 		default: return false;
 		}

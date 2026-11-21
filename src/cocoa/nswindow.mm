@@ -724,9 +724,6 @@ void applyPopupChrome(WId view) {
 	}
 
 	window.acceptsMouseMovedEvents = YES;
-	if (!window.isVisible) {
-		[window orderFrontRegardless];
-	}
 }
 
 void focusPanel(WId view) {
