@@ -4,6 +4,7 @@
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 
 #include <sys/sysctl.h>
 
@@ -174,6 +175,72 @@ static void ensureUnconstrainedFrame() {
 	});
 }
 
+typedef int CGSConnectionID;
+typedef uint64_t CGSSpaceID;
+
+static CGSConnectionID (*p_SLSMainConnectionID)(void) = nullptr;
+static CGSSpaceID (*p_SLSSpaceCreate)(CGSConnectionID, int, int) = nullptr;
+static void (*p_SLSSpaceSetAbsoluteLevel)(CGSConnectionID, CGSSpaceID, int) = nullptr;
+static void (*p_SLSShowSpaces)(CGSConnectionID, CFArrayRef) = nullptr;
+static void (*p_CGSAddWindowsToSpaces)(CGSConnectionID, CFArrayRef, CFArrayRef) = nullptr;
+static void (*p_CGSRemoveWindowsFromSpaces)(CGSConnectionID, CFArrayRef, CFArrayRef) = nullptr;
+
+static CGSSpaceID sOverlaySpace = 0;
+
+static void ensureSkyLightSpaceFunctions() {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		void* handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+		if (handle != nullptr) {
+			p_SLSMainConnectionID = reinterpret_cast<CGSConnectionID (*)(void)>(dlsym(handle, "SLSMainConnectionID"));
+			p_SLSSpaceCreate = reinterpret_cast<CGSSpaceID (*)(CGSConnectionID, int, int)>(dlsym(handle, "SLSSpaceCreate"));
+			p_SLSSpaceSetAbsoluteLevel = reinterpret_cast<void (*)(CGSConnectionID, CGSSpaceID, int)>(dlsym(handle, "SLSSpaceSetAbsoluteLevel"));
+			p_SLSShowSpaces = reinterpret_cast<void (*)(CGSConnectionID, CFArrayRef)>(dlsym(handle, "SLSShowSpaces"));
+			p_CGSAddWindowsToSpaces = reinterpret_cast<void (*)(CGSConnectionID, CFArrayRef, CFArrayRef)>(dlsym(handle, "CGSAddWindowsToSpaces"));
+			p_CGSRemoveWindowsFromSpaces = reinterpret_cast<void (*)(CGSConnectionID, CFArrayRef, CFArrayRef)>(dlsym(handle, "CGSRemoveWindowsFromSpaces"));
+		}
+	});
+}
+
+static CGSSpaceID getOrCreateOverlaySpace() {
+	ensureSkyLightSpaceFunctions();
+	if (sOverlaySpace != 0) return sOverlaySpace;
+	if (p_SLSMainConnectionID == nullptr || p_SLSSpaceCreate == nullptr || p_SLSSpaceSetAbsoluteLevel == nullptr || p_SLSShowSpaces == nullptr) {
+		return 0;
+	}
+
+	auto cid = p_SLSMainConnectionID();
+	sOverlaySpace = p_SLSSpaceCreate(cid, 1, 0);
+	p_SLSSpaceSetAbsoluteLevel(cid, sOverlaySpace, 400);
+
+	NSArray* spaces = @[@(sOverlaySpace)];
+	p_SLSShowSpaces(cid, (__bridge CFArrayRef)spaces);
+	return sOverlaySpace;
+}
+
+void addWindowToOverlaySpace(uint32_t wid) {
+	if (wid == 0) return;
+	ensureSkyLightSpaceFunctions();
+	auto sid = getOrCreateOverlaySpace();
+	if (sid == 0 || p_CGSAddWindowsToSpaces == nullptr || p_SLSMainConnectionID == nullptr) return;
+
+	auto cid = p_SLSMainConnectionID();
+	NSArray* windows = @[@(wid)];
+	NSArray* spaces = @[@(sid)];
+	p_CGSAddWindowsToSpaces(cid, (__bridge CFArrayRef)windows, (__bridge CFArrayRef)spaces);
+}
+
+void removeWindowFromOverlaySpace(uint32_t wid) {
+	if (wid == 0 || sOverlaySpace == 0) return;
+	ensureSkyLightSpaceFunctions();
+	if (p_CGSRemoveWindowsFromSpaces == nullptr || p_SLSMainConnectionID == nullptr) return;
+
+	auto cid = p_SLSMainConnectionID();
+	NSArray* windows = @[@(wid)];
+	NSArray* spaces = @[@(sOverlaySpace)];
+	p_CGSRemoveWindowsFromSpaces(cid, (__bridge CFArrayRef)windows, (__bridge CFArrayRef)spaces);
+}
+
 void applyConfig(WId view, const PanelConfig& config) {
 	auto* window = windowFor(view);
 	if (window == nil) return;
@@ -203,6 +270,7 @@ void applyConfig(WId view, const PanelConfig& config) {
 		window.canBecomeVisibleWithoutLogin = YES;
 		window.level = CGShieldingWindowLevel() + 1;
 		window.ignoresMouseEvents = YES;
+		addWindowToOverlaySpace((uint32_t)window.windowNumber);
 		[window orderFrontRegardless];
 	}
 
@@ -511,10 +579,11 @@ void orderOverlayPanelsFront() {
 	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
 		if (it->layer == PanelLayer::Overlay) {
 			auto* window = windowFor(it.key());
-			if (window != nil) {
+			if (window != nil && [window isVisible]) {
 				window.canBecomeVisibleWithoutLogin = YES;
 				window.level = CGShieldingWindowLevel() + 1;
 				window.ignoresMouseEvents = YES;
+				addWindowToOverlaySpace((uint32_t)window.windowNumber);
 				[window orderFrontRegardless];
 			}
 		}
@@ -728,7 +797,13 @@ void unfocusPanel() {
 	logActivation(accepted ? "returned" : "return refused", pid, NSApp.keyWindow);
 }
 
-void unregisterPanel(WId view) { panelConfigs().remove(view); }
+void unregisterPanel(WId view) {
+	auto* window = windowFor(view);
+	if (window != nil) {
+		removeWindowFromOverlaySpace((uint32_t)window.windowNumber);
+	}
+	panelConfigs().remove(view);
+}
 
 bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask, bool occluded) {
 	auto pointer = raw;
