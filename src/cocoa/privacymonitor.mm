@@ -269,8 +269,23 @@ public:
 		return QStringList{"Camera"};
 	}
 
+	bool queryPrivacyProbe() {
+		FILE* fp = popen("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe 2>/dev/null", "r");
+		if (!fp) return false;
+
+		char buf[1024];
+		std::string out;
+		while (fgets(buf, sizeof(buf), fp)) out += buf;
+		pclose(fp);
+
+		if (out.empty() || out.find('{') == std::string::npos) return false;
+		parseJson(QByteArray::fromStdString(out));
+		return true;
+	}
+
 	void checkCameraDevices() {
 		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
+		if (queryPrivacyProbe()) return;
 
 		AVCaptureDeviceDiscoverySession* session = [AVCaptureDeviceDiscoverySession
 		    discoverySessionWithDeviceTypes:@[AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal]
@@ -297,6 +312,7 @@ public:
 
 	void checkAudioDevices() {
 		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
+		if (queryPrivacyProbe()) return;
 
 		AudioObjectPropertyAddress devsAddr = {
 			.mSelector = kAudioHardwarePropertyDevices,
