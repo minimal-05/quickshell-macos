@@ -346,6 +346,22 @@ public:
 		}
 	}
 
+	static bool isOwnTapDevice(AudioDeviceID dev) {
+		CFStringRef uid = nullptr;
+		UInt32 uidSize = sizeof(uid);
+		AudioObjectPropertyAddress uidAddr = {
+			.mSelector = kAudioDevicePropertyDeviceUID,
+			.mScope = kAudioObjectPropertyScopeGlobal,
+			.mElement = kAudioObjectPropertyElementMain
+		};
+		if (AudioObjectGetPropertyData(dev, &uidAddr, 0, NULL, &uidSize, &uid) != noErr || uid == nullptr) {
+			return false;
+		}
+		bool own = CFStringHasPrefix(uid, CFSTR("org.quickshell."));
+		CFRelease(uid);
+		return own;
+	}
+
 	void checkAudioDevices() {
 		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
 
@@ -363,6 +379,7 @@ public:
 
 		bool anyRunning = false;
 		for (AudioDeviceID dev : allDevs) {
+			if (isOwnTapDevice(dev)) continue;
 			AudioObjectPropertyAddress streamAddr = {
 				.mSelector = kAudioDevicePropertyStreams,
 				.mScope = kAudioObjectPropertyScopeInput,
@@ -460,6 +477,7 @@ public:
 			std::vector<AudioDeviceID> allDevs(count);
 			if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devsAddr, 0, NULL, &size, allDevs.data()) == noErr) {
 				for (AudioDeviceID dev : allDevs) {
+					if (isOwnTapDevice(dev)) continue;
 					AudioObjectPropertyAddress streamAddr = {
 						.mSelector = kAudioDevicePropertyStreams,
 						.mScope = kAudioObjectPropertyScopeInput,

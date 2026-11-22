@@ -17,6 +17,7 @@ qt_add_library(quickshell-cocoa STATIC
 	colorprofile.mm
 	sessionlock.mm
 	privacymonitor.mm
+	audiotap.mm
 )
 
 qt_add_qml_module(quickshell-cocoa
@@ -29,16 +30,20 @@ install_qml_module(quickshell-cocoa)
 
 add_library(quickshell-cocoa-init OBJECT init.cpp)
 
+set_source_files_properties(audiotap.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+
 # QuartzCore: CAMediaTimingFunction for the panel open/close animations.
 # CoreAudio and AudioToolbox: the device HAL and the virtual main volume
 # selector (coreaudio.mm). CoreLocation: the Location Services request behind
 # the weather widget and real Wi-Fi SSIDs (locationauth.mm). IOKit: the power
 # sources and the AppleSmartBattery registry node (power.mm). CoreGraphics:
 # the idle timer (sysstats.mm). Carbon: RegisterEventHotKey (hotkeys.mm).
+# Accelerate: vDSP FFT + pitch/onset analysis (audiotap.mm).
 target_link_libraries(quickshell-cocoa PRIVATE Qt::Quick
 	"-framework AppKit" "-framework QuartzCore" "-framework CoreAudio" "-framework AudioToolbox"
 	"-framework CoreLocation" "-framework IOKit" "-framework CoreGraphics" "-framework Carbon"
-	"-framework ApplicationServices" "-framework ColorSync" "-framework AVFoundation")
+	"-framework ApplicationServices" "-framework ColorSync" "-framework AVFoundation"
+	"-framework Accelerate")
 target_link_libraries(quickshell-cocoa-init PRIVATE Qt::Quick Qt::Qml "-framework AppKit")
 
 target_link_libraries(quickshell PRIVATE quickshell-cocoaplugin quickshell-cocoa-init)
