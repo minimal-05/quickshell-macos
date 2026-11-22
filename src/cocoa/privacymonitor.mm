@@ -12,6 +12,7 @@
 #include <qjsonobject.h>
 #include <qjsonarray.h>
 #include <qlocalsocket.h>
+#include <qprocess.h>
 #include <qtimer.h>
 #include <vector>
 #include <set>
@@ -50,6 +51,7 @@ public:
 	QLocalSocket* socket = nullptr;
 	QTimer* reconnectTimer = nullptr;
 	QTimer* pollTimer = nullptr;
+	QProcess* probeProcess = nullptr;
 
 	bool micLive = false;
 	bool cameraLive = false;
@@ -283,26 +285,39 @@ public:
 		return QStringList{"Camera"};
 	}
 
-	bool queryPrivacyProbe() {
-		FILE* fp = popen("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe 2>/dev/null", "r");
-		if (!fp) return false;
+	void setupProbeProcess() {
+		probeProcess = new QProcess(q);
+		QObject::connect(probeProcess, &QProcess::finished, q, [this](int exitCode, QProcess::ExitStatus exitStatus) {
+			if (socket && socket->state() == QLocalSocket::ConnectedState) return;
+			if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+				QByteArray out = probeProcess->readAllStandardOutput();
+				int idx = out.indexOf('{');
+				if (idx >= 0) {
+					parseJson(out.mid(idx));
+					return;
+				}
+			}
+			checkCameraDevices();
+			checkAudioDevices();
+			checkScreenCapture();
+		});
+		QObject::connect(probeProcess, &QProcess::errorOccurred, q, [this](QProcess::ProcessError) {
+			if (socket && socket->state() == QLocalSocket::ConnectedState) return;
+			checkCameraDevices();
+			checkAudioDevices();
+			checkScreenCapture();
+		});
+	}
 
-		char buf[1024];
-		std::string out;
-		while (fgets(buf, sizeof(buf), fp)) out += buf;
-		pclose(fp);
-
-		if (out.empty() || out.find('{') == std::string::npos) return false;
-		parseJson(QByteArray::fromStdString(out));
-		return true;
+	void queryPrivacyProbeAsync() {
+		if (!probeProcess) setupProbeProcess();
+		if (probeProcess->state() != QProcess::NotRunning) return;
+		probeProcess->start(QStringLiteral("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe"), {});
 	}
 
 	void pollPrivacy() {
 		if (socket && socket->state() == QLocalSocket::ConnectedState) return;
-		if (queryPrivacyProbe()) return;
-		checkCameraDevices();
-		checkAudioDevices();
-		checkScreenCapture();
+		queryPrivacyProbeAsync();
 	}
 
 	void checkCameraDevices() {
@@ -482,6 +497,13 @@ public:
 			pollTimer->stop();
 			pollTimer = nullptr;
 		}
+		if (probeProcess) {
+			if (probeProcess->state() != QProcess::NotRunning) {
+				probeProcess->kill();
+				probeProcess->waitForFinished(100);
+			}
+			probeProcess = nullptr;
+		}
 
 		AudioObjectPropertyAddress runAddr = {
 			.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere,
@@ -555,11 +577,10 @@ bool Privacy::nativeSuppressed() const { return d->nativeSuppressed; }
 void Privacy::setNativeSuppressed(bool suppressed) {
 	if (suppressed == d->nativeSuppressed) return;
 	d->nativeSuppressed = suppressed;
-	if (suppressed) {
-		system("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe --suppress-native 2>/dev/null");
-	} else {
-		system("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe --restore-native 2>/dev/null");
-	}
+	QProcess::startDetached(
+	    QStringLiteral("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe"),
+	    {suppressed ? QStringLiteral("--suppress-native") : QStringLiteral("--restore-native")}
+	);
 	emit this->nativeSuppressedChanged();
 }
 
