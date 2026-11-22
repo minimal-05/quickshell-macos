@@ -8,6 +8,10 @@
 #import <libproc.h>
 #import <dlfcn.h>
 #import <ptrauth.h>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
+#include <sys/proc.h>
+#include <signal.h>
 #include <unistd.h>
 #include <set>
 #include <vector>
@@ -65,6 +69,41 @@ static uint64_t read_ptr(mach_port_t task, uint64_t addr) {
     return 0;
 }
 
+extern "C" int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+#ifndef CS_OPS_STATUS
+#define CS_OPS_STATUS 0
+#endif
+#ifndef CS_DEBUGGED
+#define CS_DEBUGGED 0x10000000
+#endif
+
+static bool ensure_cs_debugged(pid_t pid) {
+    uint32_t cs_flags = 0;
+    if (csops(pid, CS_OPS_STATUS, &cs_flags, sizeof(cs_flags)) == 0 && (cs_flags & CS_DEBUGGED)) {
+        return true;
+    }
+
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (ptrace(PT_ATTACH, pid, 0, 0) == 0) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+        ptrace(PT_DETACH, pid, (caddr_t)1, 0);
+        for (int i = 0; i < 20; i++) {
+            usleep(5000);
+            struct proc_bsdinfo bsd;
+            if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) != sizeof(bsd) || bsd.pbi_status != SSTOP) {
+                break;
+            }
+            kill(pid, SIGCONT);
+        }
+    }
+    #pragma clang diagnostic pop
+
+    cs_flags = 0;
+    return csops(pid, CS_OPS_STATUS, &cs_flags, sizeof(cs_flags)) == 0 && (cs_flags & CS_DEBUGGED);
+}
+
 static int handle_native_dot(bool suppress, bool check_only) {
     pid_t pid = find_windowserver_pid();
     if (!pid) return 1;
@@ -87,12 +126,17 @@ static int handle_native_dot(bool suppress, bool check_only) {
 
     mach_vm_size_t read_size = 0;
     uint32_t current_insns[2] = {0};
-    mach_vm_read_overwrite(task, remote_target_fn, sizeof(current_insns), (mach_vm_address_t)current_insns, &read_size);
+    if (mach_vm_read_overwrite(task, remote_target_fn, sizeof(current_insns), (mach_vm_address_t)current_insns, &read_size) != KERN_SUCCESS ||
+        read_size != sizeof(current_insns)) {
+        mach_port_deallocate(mach_task_self(), task);
+        return 1;
+    }
 
     uint32_t orig_insns[2] = { 0xd503237f, 0xd106c3ff };
     uint32_t patch_insns[2] = { 0xd2800000, 0xd65f03c0 };
 
-    bool is_currently_suppressed = (current_insns[0] == patch_insns[0]);
+    bool is_orig = (current_insns[0] == orig_insns[0] && current_insns[1] == orig_insns[1]);
+    bool is_currently_suppressed = (current_insns[0] == patch_insns[0] && current_insns[1] == patch_insns[1]);
 
     if (check_only) {
         std::cout << (is_currently_suppressed ? "suppressed" : "native") << std::endl;
@@ -100,23 +144,36 @@ static int handle_native_dot(bool suppress, bool check_only) {
         return 0;
     }
 
+    if (!is_orig && !is_currently_suppressed) {
+        mach_port_deallocate(mach_task_self(), task);
+        return 1;
+    }
+
     if (suppress == is_currently_suppressed) {
         mach_port_deallocate(mach_task_self(), task);
         return 0;
     }
 
-    mach_vm_address_t page = remote_target_fn & ~0x3fffull;
-    mach_vm_protect(task, page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-
-    if (suppress) {
-        mach_vm_write(task, remote_target_fn, (vm_offset_t)patch_insns, sizeof(patch_insns));
-    } else {
-        mach_vm_write(task, remote_target_fn, (vm_offset_t)orig_insns, sizeof(orig_insns));
+    if (!ensure_cs_debugged(pid)) {
+        mach_port_deallocate(mach_task_self(), task);
+        return 1;
     }
 
+    mach_vm_address_t page = remote_target_fn & ~0x3fffull;
+    if (mach_vm_protect(task, page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+        mach_port_deallocate(mach_task_self(), task);
+        return 1;
+    }
+
+    const uint32_t *insns = suppress ? patch_insns : orig_insns;
+    kern_return_t wkr = mach_vm_write(task, remote_target_fn, (vm_offset_t)insns, sizeof(patch_insns));
     mach_vm_protect(task, page, 0x4000, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+
+    vm_machine_attribute_val_t flush = MATTR_VAL_ICACHE_FLUSH;
+    mach_vm_machine_attribute(task, remote_target_fn, sizeof(patch_insns), MATTR_CACHE, &flush);
+
     mach_port_deallocate(mach_task_self(), task);
-    return 0;
+    return wkr == KERN_SUCCESS ? 0 : 1;
 }
 
 static pid_t get_exact_attribution_pid(mach_port_t task, uint64_t item) {
