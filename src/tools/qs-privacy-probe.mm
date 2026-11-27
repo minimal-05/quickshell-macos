@@ -221,6 +221,22 @@ static std::vector<pid_t> parse_stlist_data(mach_port_t task, uint64_t list_addr
     return pids;
 }
 
+static bool isOwnTapDevice(AudioDeviceID dev) {
+    CFStringRef uid = nullptr;
+    UInt32 uidSize = sizeof(uid);
+    AudioObjectPropertyAddress uidAddr = {
+        .mSelector = kAudioDevicePropertyDeviceUID,
+        .mScope = kAudioObjectPropertyScopeGlobal,
+        .mElement = kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(dev, &uidAddr, 0, NULL, &uidSize, &uid) != noErr || uid == nullptr) {
+        return false;
+    }
+    bool own = CFStringHasPrefix(uid, CFSTR("org.quickshell."));
+    CFRelease(uid);
+    return own;
+}
+
 static bool isAnyMicRunning() {
     AudioObjectPropertyAddress devsAddr = {
         .mSelector = kAudioHardwarePropertyDevices,
@@ -235,6 +251,8 @@ static bool isAnyMicRunning() {
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devsAddr, 0, NULL, &size, allDevs.data()) != noErr) return false;
 
     for (AudioDeviceID dev : allDevs) {
+        if (isOwnTapDevice(dev)) continue;
+
         AudioObjectPropertyAddress streamAddr = {
             .mSelector = kAudioDevicePropertyStreams,
             .mScope = kAudioObjectPropertyScopeInput,
@@ -256,6 +274,72 @@ static bool isAnyMicRunning() {
         }
     }
     return false;
+}
+
+static std::vector<pid_t> resolveMicPidsViaCoreAudio() {
+    std::vector<pid_t> pids;
+    AudioObjectPropertyAddress procsAddr = {
+        .mSelector = kAudioHardwarePropertyProcessObjectList,
+        .mScope = kAudioObjectPropertyScopeGlobal,
+        .mElement = kAudioObjectPropertyElementMain
+    };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &procsAddr, 0, NULL, &size) != noErr || size == 0) {
+        return pids;
+    }
+
+    std::vector<AudioObjectID> procs(size / sizeof(AudioObjectID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &procsAddr, 0, NULL, &size, procs.data()) != noErr) {
+        return pids;
+    }
+
+    for (AudioObjectID procObj : procs) {
+        UInt32 isRunningInput = 0;
+        UInt32 runSize = sizeof(isRunningInput);
+        AudioObjectPropertyAddress runAddr = {
+            .mSelector = kAudioProcessPropertyIsRunningInput,
+            .mScope = kAudioObjectPropertyScopeGlobal,
+            .mElement = kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(procObj, &runAddr, 0, NULL, &runSize, &isRunningInput) != noErr || isRunningInput == 0) {
+            continue;
+        }
+
+        // Exclude processes only tapping output audio (no real physical/virtual input device in ScopeInput)
+        AudioObjectPropertyAddress devsAddr = {
+            .mSelector = kAudioProcessPropertyDevices,
+            .mScope = kAudioObjectPropertyScopeInput,
+            .mElement = kAudioObjectPropertyElementMain
+        };
+        UInt32 devsSize = 0;
+        if (AudioObjectGetPropertyDataSize(procObj, &devsAddr, 0, NULL, &devsSize) != noErr || devsSize == 0) {
+            continue;
+        }
+        std::vector<AudioDeviceID> devs(devsSize / sizeof(AudioDeviceID));
+        if (AudioObjectGetPropertyData(procObj, &devsAddr, 0, NULL, &devsSize, devs.data()) != noErr) {
+            continue;
+        }
+        bool hasNonTapInputDevice = false;
+        for (AudioDeviceID dev : devs) {
+            if (!isOwnTapDevice(dev)) {
+                hasNonTapInputDevice = true;
+                break;
+            }
+        }
+        if (!hasNonTapInputDevice) continue;
+
+        pid_t p = 0;
+        UInt32 pidSize = sizeof(p);
+        AudioObjectPropertyAddress pidAddr = {
+            .mSelector = kAudioProcessPropertyPID,
+            .mScope = kAudioObjectPropertyScopeGlobal,
+            .mElement = kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(procObj, &pidAddr, 0, NULL, &pidSize, &p) == noErr && p > 0) {
+            pids.push_back(p);
+        }
+    }
+    return pids;
 }
 
 static bool isAnyCameraRunning() {
@@ -339,6 +423,7 @@ int main(int argc, char **argv) {
 
             if (strstr(path, "quickshell") || strstr(path, "Quickshell")) return "";
             if (strstr(path, "ContinuityCaptureAgent")) return "";
+            if (strstr(path, "com.apple.WebKit.GPU")) return "Safari";
 
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:p];
             if (app && app.localizedName) {
@@ -395,20 +480,12 @@ int main(int argc, char **argv) {
 
         // Hardware audio fallback if systemstatusd didn't have attribution yet
         if (mic_names.empty() && isAnyMicRunning()) {
-            FILE *fp = popen("lsof -F p /System/Library/Components/CoreAudio.component/Contents/MacOS/CoreAudio 2>/dev/null", "r");
-            if (fp) {
-                char line[64];
-                while (fgets(line, sizeof(line), fp)) {
-                    if (line[0] == 'p') {
-                        pid_t p = atoi(line + 1);
-                        std::string appName = resolvePid(p);
-                        if (!appName.empty() && appName != "Telegram" &&
-                            std::find(mic_names.begin(), mic_names.end(), appName) == mic_names.end()) {
-                            mic_names.push_back(appName);
-                        }
-                    }
+            for (pid_t p : resolveMicPidsViaCoreAudio()) {
+                std::string appName = resolvePid(p);
+                if (!appName.empty() &&
+                    std::find(mic_names.begin(), mic_names.end(), appName) == mic_names.end()) {
+                    mic_names.push_back(appName);
                 }
-                pclose(fp);
             }
             if (mic_names.empty()) mic_names.push_back("Microphone");
         }

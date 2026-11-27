@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <AppKit/AppKit.h>
+#import <libproc.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
@@ -215,6 +216,22 @@ static OSStatus audioInputListener(AudioObjectID inObjectID, UInt32 inNumberAddr
     }
 }
 
+static bool isOwnTapDevice(AudioDeviceID dev) {
+    CFStringRef uid = nullptr;
+    UInt32 uidSize = sizeof(uid);
+    AudioObjectPropertyAddress uidAddr = {
+        .mSelector = kAudioDevicePropertyDeviceUID,
+        .mScope = kAudioObjectPropertyScopeGlobal,
+        .mElement = kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(dev, &uidAddr, 0, NULL, &uidSize, &uid) != noErr || uid == nullptr) {
+        return false;
+    }
+    bool own = CFStringHasPrefix(uid, CFSTR("org.quickshell."));
+    CFRelease(uid);
+    return own;
+}
+
 - (void)updateMicState:(AudioObjectID)dev {
     UInt32 isRunning = 0;
     UInt32 size = sizeof(isRunning);
@@ -228,8 +245,12 @@ static OSStatus audioInputListener(AudioObjectID inObjectID, UInt32 inNumberAddr
     self.micLive = (isRunning != 0);
     [self.micApps removeAllObjects];
     if (self.micLive) {
-        NSString *app = [self findActiveAppForMic];
-        [self.micApps addObject:app ?: @"Microphone"];
+        NSArray<NSString *> *apps = [self findActiveAppsForMic];
+        if (apps.count > 0) {
+            [self.micApps addObjectsFromArray:apps];
+        } else {
+            [self.micApps addObject:@"Microphone"];
+        }
     }
     [self broadcastState];
 }
@@ -289,20 +310,92 @@ static OSStatus audioInputListener(AudioObjectID inObjectID, UInt32 inNumberAddr
     return [front localizedName] ?: @"Camera";
 }
 
-- (NSString *)findActiveAppForMic {
-    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
-        NSString *bid = [app bundleIdentifier];
-        if ([bid isEqualToString:@"com.apple.FaceTime"] ||
-            [bid isEqualToString:@"com.hnc.Discord"] ||
-            [bid isEqualToString:@"us.zoom.xos"] ||
-            [bid isEqualToString:@"com.google.Chrome"] ||
-            [bid isEqualToString:@"org.mozilla.firefox"] ||
-            [bid isEqualToString:@"com.apple.QuickTimePlayerX"]) {
-            return [app localizedName];
+- (NSArray<NSString *> *)findActiveAppsForMic {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    AudioObjectPropertyAddress procsAddr = {
+        .mSelector = kAudioHardwarePropertyProcessObjectList,
+        .mScope = kAudioObjectPropertyScopeGlobal,
+        .mElement = kAudioObjectPropertyElementMain
+    };
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &procsAddr, 0, NULL, &size) != noErr || size == 0) {
+        return names;
+    }
+
+    std::vector<AudioObjectID> procs(size / sizeof(AudioObjectID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &procsAddr, 0, NULL, &size, procs.data()) != noErr) {
+        return names;
+    }
+
+    for (AudioObjectID procObj : procs) {
+        UInt32 isRunningInput = 0;
+        UInt32 runSize = sizeof(isRunningInput);
+        AudioObjectPropertyAddress runAddr = {
+            .mSelector = kAudioProcessPropertyIsRunningInput,
+            .mScope = kAudioObjectPropertyScopeGlobal,
+            .mElement = kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(procObj, &runAddr, 0, NULL, &runSize, &isRunningInput) != noErr || isRunningInput == 0) {
+            continue;
+        }
+
+        AudioObjectPropertyAddress devsAddr = {
+            .mSelector = kAudioProcessPropertyDevices,
+            .mScope = kAudioObjectPropertyScopeInput,
+            .mElement = kAudioObjectPropertyElementMain
+        };
+        UInt32 devsSize = 0;
+        if (AudioObjectGetPropertyDataSize(procObj, &devsAddr, 0, NULL, &devsSize) != noErr || devsSize == 0) {
+            continue;
+        }
+        std::vector<AudioDeviceID> devs(devsSize / sizeof(AudioDeviceID));
+        if (AudioObjectGetPropertyData(procObj, &devsAddr, 0, NULL, &devsSize, devs.data()) != noErr) {
+            continue;
+        }
+        bool hasNonTapInputDevice = false;
+        for (AudioDeviceID dev : devs) {
+            if (!isOwnTapDevice(dev)) {
+                hasNonTapInputDevice = true;
+                break;
+            }
+        }
+        if (!hasNonTapInputDevice) continue;
+
+        pid_t p = 0;
+        UInt32 pidSize = sizeof(p);
+        AudioObjectPropertyAddress pidAddr = {
+            .mSelector = kAudioProcessPropertyPID,
+            .mScope = kAudioObjectPropertyScopeGlobal,
+            .mElement = kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(procObj, &pidAddr, 0, NULL, &pidSize, &p) != noErr || p <= 0 || p == getpid()) {
+            continue;
+        }
+
+        char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+        char name[256] = {0};
+        proc_pidpath(p, path, sizeof(path));
+        proc_name(p, name, sizeof(name));
+
+        if (strstr(path, "quickshell") || strstr(path, "Quickshell")) continue;
+        if (strstr(path, "ContinuityCaptureAgent")) continue;
+
+        NSString *resolved = nil;
+        if (strstr(path, "com.apple.WebKit.GPU")) {
+            resolved = @"Safari";
+        } else {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:p];
+            if (app && app.localizedName) {
+                resolved = app.localizedName;
+            } else if (name[0]) {
+                resolved = [NSString stringWithUTF8String:name];
+            }
+        }
+        if (resolved && ![names containsObject:resolved]) {
+            [names addObject:resolved];
         }
     }
-    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-    return [front localizedName] ?: @"Microphone";
+    return names;
 }
 
 - (void)dealloc {

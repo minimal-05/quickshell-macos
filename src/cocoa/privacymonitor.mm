@@ -173,6 +173,22 @@ public:
 		}
 	}
 
+	static bool isOwnTapDevice(AudioDeviceID dev) {
+		CFStringRef uid = nullptr;
+		UInt32 uidSize = sizeof(uid);
+		AudioObjectPropertyAddress uidAddr = {
+			.mSelector = kAudioDevicePropertyDeviceUID,
+			.mScope = kAudioObjectPropertyScopeGlobal,
+			.mElement = kAudioObjectPropertyElementMain
+		};
+		if (AudioObjectGetPropertyData(dev, &uidAddr, 0, NULL, &uidSize, &uid) != noErr || uid == nullptr) {
+			return false;
+		}
+		bool own = CFStringHasPrefix(uid, CFSTR("org.quickshell."));
+		CFRelease(uid);
+		return own;
+	}
+
 	QStringList resolveActiveMicApps() {
 		std::set<pid_t> pids;
 		uid_t currentUid = getuid();
@@ -213,23 +229,67 @@ public:
 			}
 		}
 
-		// Method 2: If task_for_pid not available, scan user processes mapping CoreAudio.component
+		// Method 2: Query CoreAudio AudioProcess objects with active input IO on non-tap input devices
 		if (pids.empty()) {
-			FILE* fp = popen("lsof -F p /System/Library/Components/CoreAudio.component/Contents/MacOS/CoreAudio 2>/dev/null", "r");
-			if (fp) {
-				char line[64];
-				while (fgets(line, sizeof(line), fp)) {
-					if (line[0] == 'p') {
-						pid_t p = atoi(line + 1);
-						if (p > 0 && p != getpid()) pids.insert(p);
+			AudioObjectPropertyAddress procsAddr = {
+				.mSelector = kAudioHardwarePropertyProcessObjectList,
+				.mScope = kAudioObjectPropertyScopeGlobal,
+				.mElement = kAudioObjectPropertyElementMain
+			};
+			UInt32 size = 0;
+			if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &procsAddr, 0, NULL, &size) == noErr && size > 0) {
+				std::vector<AudioObjectID> procs(size / sizeof(AudioObjectID));
+				if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &procsAddr, 0, NULL, &size, procs.data()) == noErr) {
+					for (AudioObjectID procObj : procs) {
+						UInt32 isRunningInput = 0;
+						UInt32 runSize = sizeof(isRunningInput);
+						AudioObjectPropertyAddress runAddr = {
+							.mSelector = kAudioProcessPropertyIsRunningInput,
+							.mScope = kAudioObjectPropertyScopeGlobal,
+							.mElement = kAudioObjectPropertyElementMain
+						};
+						if (AudioObjectGetPropertyData(procObj, &runAddr, 0, NULL, &runSize, &isRunningInput) != noErr || isRunningInput == 0) {
+							continue;
+						}
+
+						AudioObjectPropertyAddress devsAddr = {
+							.mSelector = kAudioProcessPropertyDevices,
+							.mScope = kAudioObjectPropertyScopeInput,
+							.mElement = kAudioObjectPropertyElementMain
+						};
+						UInt32 devsSize = 0;
+						if (AudioObjectGetPropertyDataSize(procObj, &devsAddr, 0, NULL, &devsSize) != noErr || devsSize == 0) {
+							continue;
+						}
+						std::vector<AudioDeviceID> devs(devsSize / sizeof(AudioDeviceID));
+						if (AudioObjectGetPropertyData(procObj, &devsAddr, 0, NULL, &devsSize, devs.data()) != noErr) {
+							continue;
+						}
+						bool hasNonTapInputDevice = false;
+						for (AudioDeviceID dev : devs) {
+							if (!isOwnTapDevice(dev)) {
+								hasNonTapInputDevice = true;
+								break;
+							}
+						}
+						if (!hasNonTapInputDevice) continue;
+
+						pid_t p = 0;
+						UInt32 pidSize = sizeof(p);
+						AudioObjectPropertyAddress pidAddr = {
+							.mSelector = kAudioProcessPropertyPID,
+							.mScope = kAudioObjectPropertyScopeGlobal,
+							.mElement = kAudioObjectPropertyElementMain
+						};
+						if (AudioObjectGetPropertyData(procObj, &pidAddr, 0, NULL, &pidSize, &p) == noErr && p > 0 && p != getpid()) {
+							pids.insert(p);
+						}
 					}
 				}
-				pclose(fp);
 			}
 		}
 
 		QStringList names;
-		bool hasWebKitGpu = false;
 		for (pid_t p : pids) {
 			char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
 			char name[256] = {0};
@@ -238,10 +298,9 @@ public:
 
 			if (strstr(path, "quickshell") || strstr(path, "Quickshell")) continue;
 			if (strstr(path, "ContinuityCaptureAgent")) continue;
-			if (strstr(path, "Telegram")) continue;
 
 			if (strstr(path, "com.apple.WebKit.GPU")) {
-				hasWebKitGpu = true;
+				if (!names.contains("Safari")) names.append("Safari");
 				continue;
 			}
 
@@ -255,9 +314,6 @@ public:
 			}
 		}
 
-		if (names.isEmpty() && hasWebKitGpu) {
-			names.append("Safari");
-		}
 		if (names.isEmpty()) names.append("Microphone");
 		return names;
 	}
@@ -344,22 +400,6 @@ public:
 			}
 			emit q->privacyChanged();
 		}
-	}
-
-	static bool isOwnTapDevice(AudioDeviceID dev) {
-		CFStringRef uid = nullptr;
-		UInt32 uidSize = sizeof(uid);
-		AudioObjectPropertyAddress uidAddr = {
-			.mSelector = kAudioDevicePropertyDeviceUID,
-			.mScope = kAudioObjectPropertyScopeGlobal,
-			.mElement = kAudioObjectPropertyElementMain
-		};
-		if (AudioObjectGetPropertyData(dev, &uidAddr, 0, NULL, &uidSize, &uid) != noErr || uid == nullptr) {
-			return false;
-		}
-		bool own = CFStringHasPrefix(uid, CFSTR("org.quickshell."));
-		CFRelease(uid);
-		return own;
 	}
 
 	void checkAudioDevices() {
