@@ -8,11 +8,15 @@
 #import <mach/mach_vm.h>
 #import <libproc.h>
 
+#include <qcoreapplication.h>
+#include <qdir.h>
+#include <qfileinfo.h>
 #include <qjsondocument.h>
 #include <qjsonobject.h>
 #include <qjsonarray.h>
 #include <qlocalsocket.h>
 #include <qprocess.h>
+#include <qstandardpaths.h>
 #include <qtimer.h>
 #include <vector>
 #include <set>
@@ -45,6 +49,21 @@ static pid_t find_systemstatusd_pid() {
 	return 0;
 }
 
+static QString resolvePrivacyProbePath() {
+	const QString appDir = QCoreApplication::applicationDirPath();
+	if (!appDir.isEmpty()) {
+		const QString bundleSibling = QDir::cleanPath(appDir + QStringLiteral("/../../../bin/qs-privacy-probe"));
+		if (QFileInfo(bundleSibling).isExecutable()) {
+			return bundleSibling;
+		}
+	}
+	const QString fromPath = QStandardPaths::findExecutable(QStringLiteral("qs-privacy-probe"));
+	if (!fromPath.isEmpty()) {
+		return fromPath;
+	}
+	return QStringLiteral("qs-privacy-probe");
+}
+
 class PrivacyPrivate {
 public:
 	Privacy* q;
@@ -68,13 +87,10 @@ public:
 	std::vector<AudioDeviceID> monitoredAudioDevices;
 
 	void checkInitialNativeSuppressed() {
-		FILE* fp = popen("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe --status-native 2>/dev/null", "r");
-		if (fp) {
-			char buf[64] = {0};
-			if (fgets(buf, sizeof(buf), fp)) {
-				nativeSuppressed = (strstr(buf, "suppressed") != nullptr);
-			}
-			pclose(fp);
+		QProcess proc;
+		proc.start(resolvePrivacyProbePath(), {QStringLiteral("--status-native")});
+		if (proc.waitForFinished(1500)) {
+			nativeSuppressed = proc.readAllStandardOutput().contains("suppressed");
 		}
 	}
 
@@ -368,7 +384,7 @@ public:
 	void queryPrivacyProbeAsync() {
 		if (!probeProcess) setupProbeProcess();
 		if (probeProcess->state() != QProcess::NotRunning) return;
-		probeProcess->start(QStringLiteral("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe"), {});
+		probeProcess->start(resolvePrivacyProbePath(), {});
 	}
 
 	void pollPrivacy() {
@@ -636,7 +652,7 @@ void Privacy::setNativeSuppressed(bool suppressed) {
 	if (suppressed == d->nativeSuppressed) return;
 	d->nativeSuppressed = suppressed;
 	QProcess::startDetached(
-	    QStringLiteral("/Users/user/Projects/quickshell-macos/bin/qs-privacy-probe"),
+	    resolvePrivacyProbePath(),
 	    {suppressed ? QStringLiteral("--suppress-native") : QStringLiteral("--restore-native")}
 	);
 	emit this->nativeSuppressedChanged();
