@@ -47,6 +47,9 @@ public:
 	// Entry point for the Carbon handler; one chord id per registered chord.
 	void dispatch(quint32 chordId, bool pressed);
 
+	// Entry point for the bare-modifier event tap handler.
+	void dispatchModifierChord(quint32 chordId, bool pressed, bool tapSuccess);
+
 signals:
 	void pressed(const QString& appid, const QString& name);
 	void released(const QString& appid, const QString& name);

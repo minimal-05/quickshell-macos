@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Query or toggle macOS Focus / Do Not Disturb mode.
+
+When Focus mode is enabled, macOS suppresses native on-screen notification
+toasts/banners, but usernoted continues delivering records to the SQLite database
+where quickshell-macos receives them.
+
+Usage:
+    qs-focus status      # prints "on" or "off"
+    qs-focus on          # enables Do Not Disturb
+    qs-focus off         # disables Focus
+    qs-focus toggle      # toggles Focus mode
+"""
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import time
+import uuid
+
+DB_DIR = os.path.expanduser("~/Library/DoNotDisturb/DB")
+ASSERTIONS_PATH = os.path.join(DB_DIR, "Assertions.json")
+MODES_PATH = os.path.join(DB_DIR, "ModeConfigurations.json")
+APPLE_EPOCH_OFFSET = 978307200.0  # 2001-01-01T00:00:00Z
+
+
+def current_apple_time():
+    return time.time() - APPLE_EPOCH_OFFSET
+
+
+def read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json_atomic(path, data):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def get_active_assertions():
+    doc = read_json(ASSERTIONS_PATH)
+    if not doc or not isinstance(doc.get("data"), list) or not doc["data"]:
+        return None, []
+    records = doc["data"][0].get("storeAssertionRecords", [])
+    return doc, records
+
+
+def is_active():
+    _, records = get_active_assertions()
+    return len(records) > 0
+
+
+def post_notifications(enabled: bool):
+    try:
+        lib = ctypes.CDLL(None)
+        lib.notify_post(b"com.apple.donotdisturb.mode.changed")
+        if enabled:
+            lib.notify_post(b"_NSDoNotDisturbEnabledNotification")
+        else:
+            lib.notify_post(b"_NSDoNotDisturbDisabledNotification")
+    except Exception:
+        pass
+
+    uid = os.getuid()
+    subprocess.run(
+        ["launchctl", "kickstart", "-k", f"gui/{uid}/com.apple.donotdisturbd"],
+        capture_output=True,
+        check=False,
+    )
+
+
+def enable():
+    doc, records = get_active_assertions()
+    if doc is None:
+        print("error: cannot read Focus database", file=sys.stderr)
+        return 1
+
+    if records:
+        return 0  # already active
+
+    now = current_apple_time()
+    new_assertion = {
+        "assertionUUID": str(uuid.uuid4()).upper(),
+        "assertionSource": {
+            "assertionClientIdentifier": "com.apple.focus.activity-manager"
+        },
+        "assertionStartDateTimestamp": now,
+        "assertionDetails": {
+            "assertionDetailsIdentifier": "com.apple.focus.activity-manager",
+            "assertionDetailsModeIdentifier": "com.apple.donotdisturb.mode.default",
+            "assertionDetailsReason": "user-action",
+        },
+    }
+
+    doc["data"][0]["storeAssertionRecords"] = [new_assertion]
+    doc["header"]["timestamp"] = now
+    write_json_atomic(ASSERTIONS_PATH, doc)
+    post_notifications(True)
+    return 0
+
+
+def disable():
+    doc, records = get_active_assertions()
+    if doc is None:
+        print("error: cannot read Focus database", file=sys.stderr)
+        return 1
+
+    if not records:
+        return 0  # already inactive
+
+    now = current_apple_time()
+    doc["data"][0]["storeAssertionRecords"] = []
+    doc["header"]["timestamp"] = now
+    write_json_atomic(ASSERTIONS_PATH, doc)
+    post_notifications(False)
+    return 0
+
+
+def toggle():
+    if is_active():
+        return disable()
+    else:
+        return enable()
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        print("on" if is_active() else "off")
+        return 0
+    elif cmd in ("on", "enable", "start"):
+        return enable()
+    elif cmd in ("off", "disable", "stop"):
+        return disable()
+    elif cmd == "toggle":
+        return toggle()
+    else:
+        print(f"unknown command: {cmd}", file=sys.stderr)
+        print("usage: qs-focus [status|on|off|toggle]", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

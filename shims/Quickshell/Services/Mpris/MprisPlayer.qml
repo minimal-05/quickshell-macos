@@ -316,7 +316,10 @@ QtObject {
         const target = Math.max(0, root.length > 0 ? Math.min(seconds, root.length) : seconds);
         root.__rebase(target);
         root.__setPosition(target);
-        root.__ctl.exec(["media-control", "seek", `${target.toFixed(3)}`]);
+        // media-control's shift_number() strips leading zeros unless the whole
+        // argument is "0", turning "0.xxx" into ".xxx" and rejecting any seek
+        // in [0, 1). Passing integer microseconds via --micros avoids that.
+        root.__ctl.exec(["media-control", "seek", "--micros", `${Math.round(target * 1000000)}`]);
     }
 
     // Restamp the interpolation origin. Called by the Mpris singleton whenever

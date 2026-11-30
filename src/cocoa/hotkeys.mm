@@ -13,6 +13,7 @@
 // macros, which collide with ordinary identifiers in Qt headers.
 #define __ASSERT_MACROS_DEFINE_VERSIONS_WITHOUT_UNDERSCORES 0
 #import <Carbon/Carbon.h>
+#import <ApplicationServices/ApplicationServices.h>
 
 #include "shortcuts_json.hpp" // generated from shortcuts.json, see CMakeLists.txt
 
@@ -93,6 +94,8 @@ Chord parseChord(const QString& text) {
 	auto key = parts.last().trimmed();
 	if (modifierBits().contains(key)) {
 		chord.modifierOnly = true;
+		modifiers |= modifierBits().value(key);
+		chord.id = chordId(0xFF, modifiers);
 		return chord;
 	}
 
@@ -146,7 +149,9 @@ QString describeChord(quint32 id) {
 	if (modifiers & cmdKey) out << "cmd";
 	if (modifiers & shiftKey) out << "shift";
 	auto keycode = chordKeycode(id);
-	out << keycodes().key(keycode, QString("0x%1").arg(keycode, 2, 16, QChar('0')).toUpper());
+	if (keycode != 0xFF) {
+		out << keycodes().key(keycode, QString("0x%1").arg(keycode, 2, 16, QChar('0')).toUpper());
+	}
 	return out.join('+');
 }
 
@@ -199,7 +204,237 @@ void installHandler() {
 	InstallApplicationEventHandler(NewEventHandlerUPP(&hotkeyEvent), 2, specs, nullptr, &handler);
 }
 
+void acquire(quint32 id);
+void release(quint32 id);
+void acquireModifier(quint32 id);
+void releaseModifier(quint32 id);
+
+struct ModifierRegistration {
+	int refs = 0;
+};
+
+QHash<quint32, ModifierRegistration>& modifierRegistrations() {
+	static QHash<quint32, ModifierRegistration> table;
+	return table;
+}
+
+CFMachPortRef sModifierTap = nullptr;
+CFRunLoopSourceRef sModifierRunLoopSource = nullptr;
+
+struct ModifierState {
+	bool isDown = false;
+	bool interrupted = false;
+};
+
+QHash<quint32, ModifierState> sModifierStates;
+
+quint32 modifierFromKeycode(int64_t keycode) {
+	switch (keycode) {
+	case 54: // kVK_RightCommand
+	case 55: // kVK_Command
+		return cmdKey;
+	case 58: // kVK_Option
+	case 61: // kVK_RightOption
+		return optionKey;
+	case 59: // kVK_Control
+	case 62: // kVK_RightControl
+		return controlKey;
+	case 56: // kVK_Shift
+	case 60: // kVK_RightShift
+		return shiftKey;
+	default:
+		return 0;
+	}
+}
+
+bool isModifierFlagSet(quint32 mod, CGEventFlags flags) {
+	switch (mod) {
+	case cmdKey:     return (flags & kCGEventFlagMaskCommand) != 0;
+	case optionKey:  return (flags & kCGEventFlagMaskAlternate) != 0;
+	case controlKey: return (flags & kCGEventFlagMaskControl) != 0;
+	case shiftKey:   return (flags & kCGEventFlagMaskShift) != 0;
+	default:         return false;
+	}
+}
+
+void dispatchModifier(quint32 mod, bool pressed, bool tapSuccess = true) {
+	const quint32 id = chordId(0xFF, mod);
+	for (auto* instance: QList<Hotkeys*>(instances())) {
+		instance->dispatchModifierChord(id, pressed, tapSuccess);
+	}
+}
+
+void dispatchNamedChord(const QString& appid, const QString& name, bool pressed) {
+	for (auto* instance: QList<Hotkeys*>(instances())) {
+		if (pressed) {
+			emit instance->pressed(appid, name);
+		} else {
+			emit instance->released(appid, name);
+		}
+	}
+}
+
+CGEventRef modifierTapCallback(
+    CGEventTapProxy /*proxy*/,
+    CGEventType type,
+    CGEventRef event,
+    void* /*refcon*/
+) {
+	if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+		if (sModifierTap != nullptr) {
+			CGEventTapEnable(sModifierTap, true);
+		}
+		return event;
+	}
+
+	if (type == kCGEventKeyDown) {
+		const int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+		const CGEventFlags flags = CGEventGetFlags(event);
+		if (keycode == 12 && (flags & kCGEventFlagMaskCommand) && (flags & kCGEventFlagMaskControl)) {
+			dispatchNamedChord("quickshell", "lock", true);
+			return nullptr;
+		}
+	}
+
+	if (type == kCGEventKeyDown ||
+	    type == kCGEventKeyUp ||
+	    type == kCGEventLeftMouseDown ||
+	    type == kCGEventRightMouseDown ||
+	    type == kCGEventOtherMouseDown ||
+	    type == kCGEventScrollWheel) {
+		for (auto it = sModifierStates.begin(); it != sModifierStates.end(); ++it) {
+			if (it.value().isDown) {
+				it.value().interrupted = true;
+			}
+		}
+		return event;
+	}
+
+	if (type == static_cast<CGEventType>(kCGEventFlagsChanged)) {
+		const int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+		const CGEventFlags flags = CGEventGetFlags(event);
+		const quint32 mod = modifierFromKeycode(keycode);
+
+		if (mod == 0) {
+			for (auto it = sModifierStates.begin(); it != sModifierStates.end(); ++it) {
+				if (it.value().isDown) {
+					it.value().interrupted = true;
+				}
+			}
+			return event;
+		}
+
+		const bool down = isModifierFlagSet(mod, flags);
+		auto& state = sModifierStates[mod];
+
+		const CGEventFlags otherMasks =
+		    (mod == cmdKey ? 0 : kCGEventFlagMaskCommand) |
+		    (mod == optionKey ? 0 : kCGEventFlagMaskAlternate) |
+		    (mod == controlKey ? 0 : kCGEventFlagMaskControl) |
+		    (mod == shiftKey ? 0 : kCGEventFlagMaskShift);
+
+		if (down) {
+			const bool otherHeld = (flags & otherMasks) != 0;
+			if (otherHeld) {
+				state.isDown = false;
+				state.interrupted = true;
+				for (auto it = sModifierStates.begin(); it != sModifierStates.end(); ++it) {
+					it.value().interrupted = true;
+				}
+			} else if (!state.isDown) {
+				state.isDown = true;
+				state.interrupted = false;
+			}
+		} else {
+			const bool otherHeld = (flags & otherMasks) != 0;
+			const bool tapSuccess = state.isDown && !state.interrupted && !otherHeld;
+			state.isDown = false;
+			state.interrupted = false;
+
+			if (tapSuccess) {
+				dispatchModifier(mod, false, true);
+			}
+		}
+	}
+
+	return event;
+}
+
+void startModifierTap() {
+	if (sModifierTap != nullptr) {
+		CGEventTapEnable(sModifierTap, true);
+		return;
+	}
+	if (!AXIsProcessTrusted()) {
+		qWarning() << "Hotkeys: Accessibility permission required for bare modifier shortcuts."
+		              " Grant Accessibility in System Settings.";
+		return;
+	}
+
+	const CGEventMask mask =
+	    CGEventMaskBit(kCGEventFlagsChanged) |
+	    CGEventMaskBit(kCGEventKeyDown) |
+	    CGEventMaskBit(kCGEventKeyUp) |
+	    CGEventMaskBit(kCGEventLeftMouseDown) |
+	    CGEventMaskBit(kCGEventRightMouseDown) |
+	    CGEventMaskBit(kCGEventOtherMouseDown) |
+	    CGEventMaskBit(kCGEventScrollWheel);
+
+	auto tap = CGEventTapCreate(
+	    kCGSessionEventTap,
+	    kCGHeadInsertEventTap,
+	    kCGEventTapOptionDefault,
+	    mask,
+	    modifierTapCallback,
+	    nullptr
+	);
+	if (tap == nullptr) {
+		qWarning() << "Hotkeys: failed to create CGEventTap for modifier shortcuts";
+		return;
+	}
+
+	auto source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+	CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+	CGEventTapEnable(tap, true);
+
+	sModifierTap = tap;
+	sModifierRunLoopSource = source;
+}
+
+void stopModifierTap() {
+	if (sModifierTap != nullptr) {
+		CGEventTapEnable(sModifierTap, false);
+		if (sModifierRunLoopSource != nullptr) {
+			CFRunLoopRemoveSource(CFRunLoopGetMain(), sModifierRunLoopSource, kCFRunLoopCommonModes);
+			CFRelease(sModifierRunLoopSource);
+			sModifierRunLoopSource = nullptr;
+		}
+		CFRelease(sModifierTap);
+		sModifierTap = nullptr;
+	}
+	sModifierStates.clear();
+}
+
+void acquireModifier(quint32 id) {
+	auto& reg = modifierRegistrations()[id];
+	if (reg.refs++ > 0) return;
+	startModifierTap();
+}
+
+void releaseModifier(quint32 id) {
+	auto it = modifierRegistrations().find(id);
+	if (it == modifierRegistrations().end() || --it->refs > 0) return;
+	modifierRegistrations().erase(it);
+	if (modifierRegistrations().isEmpty()) {
+		stopModifierTap();
+	}
+}
+
 void acquire(quint32 id) {
+	if (chordKeycode(id) == 0xFF) {
+		acquireModifier(id);
+		return;
+	}
 	auto& reg = registrations()[id];
 	if (reg.refs++ > 0) return;
 
@@ -220,6 +455,10 @@ void acquire(quint32 id) {
 }
 
 void release(quint32 id) {
+	if (chordKeycode(id) == 0xFF) {
+		releaseModifier(id);
+		return;
+	}
 	auto it = registrations().find(id);
 	if (it == registrations().end() || --it->refs > 0) return;
 	if (it->ref != nullptr) UnregisterEventHotKey(it->ref);
@@ -280,9 +519,8 @@ void Hotkeys::loadTable() {
 			if (!chord.error.isEmpty()) {
 				qWarning() << "Hotkeys:" << key << text << "ignored:" << chord.error;
 			} else if (chord.modifierOnly) {
-				qWarning() << "Hotkeys:" << key << text
-				           << "is a bare modifier; Carbon hot keys need a key, and holding a modifier"
-				              " alone would need a CGEvent tap under Input Monitoring. Unbound.";
+				qInfo() << "Hotkeys:" << key << text << "is a bare modifier, bound via event tap";
+				this->mChords[key].append(chord.id);
 			} else if (skhd.contains(chord.id)) {
 				qInfo() << "Hotkeys:" << key << text << "left to skhd, which binds it in skhdrc";
 			} else {
@@ -321,6 +559,32 @@ void Hotkeys::dispatch(quint32 id, bool pressed) {
 		auto name = key.mid(colon + 1);
 		if (pressed) emit this->pressed(appid, name);
 		else emit this->released(appid, name);
+	}
+}
+
+void Hotkeys::dispatchModifierChord(quint32 id, bool pressed, bool tapSuccess) {
+	if (pressed) {
+		// Bare modifiers never dispatch on key down: on modern keyboards,
+		// modifiers are held for chords (Cmd+C, Cmd+Space, etc.).
+		// A bare modifier action only fires once released without interruption.
+		return;
+	}
+
+	if (!tapSuccess) {
+		return;
+	}
+
+	for (const auto& key: QStringList(this->mListeners.value(id))) {
+		auto colon = key.indexOf(':');
+		auto appid = key.left(colon);
+		auto name = key.mid(colon + 1);
+
+		if (name.contains("Release", Qt::CaseInsensitive)) {
+			emit this->released(appid, name);
+		} else {
+			emit this->pressed(appid, name);
+			emit this->released(appid, name);
+		}
 	}
 }
 

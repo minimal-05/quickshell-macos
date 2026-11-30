@@ -57,6 +57,7 @@ fi
 # exits once the shell is gone, so exec'ing over this script leaves no orphan.
 export QS_RESPONSIBLE="$(ps -o comm= -p "$PPID" 2>/dev/null | tail -1)"
 nohup "$HERE/qs-notify-bridge" >>"${TMPDIR:-/tmp}/qs-notify-bridge.log" 2>&1 &
+nohup "$HERE/qs-privacy-bridge" >>"${TMPDIR:-/tmp}/qs-privacy-bridge.log" 2>&1 &
 disown
 
 exec "$QS" "$@"

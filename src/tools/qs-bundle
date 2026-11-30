@@ -93,9 +93,32 @@ for src in "$ROOT/src/tools"/*; do
             # A copied or freshly linked Mach-O runs only once it is signed
             # (see below); nested code is signed before the bundle that seals it.
             codesign -f -s "$IDENTITY" "$out" >/dev/null 2>&1 ;;
+        qs-privacy-probe.mm)
+            probe_out="$ROOT/bin/qs-privacy-probe"
+            if [ ! -e "$probe_out" ] || { [ -w "$probe_out" ] && [ ! -u "$probe_out" ] && [ "$src" -nt "$probe_out" ]; }; then
+                echo "==> clang++ qs-privacy-probe"
+                xcrun clang++ -std=c++17 -O2 "$src" -o "$probe_out" \
+                    -framework Foundation -framework AppKit -framework CoreAudio -framework AVFoundation
+            elif [ -u "$probe_out" ] && [ "$src" -nt "$probe_out" ]; then
+                echo "qs-bundle: note: setuid $probe_out is older than $name; rebuild and re-chown manually" >&2
+            fi ;;
         *)  cp -p "$src" "$NEW/$name" ;;
     esac
 done
+
+bridge_src="$ROOT/src/privacy-bridge/privacy_bridge.mm"
+if [ -f "$bridge_src" ]; then
+    bridge_out="$NEW/qs-privacy-bridge"
+    bridge_old="$TOOLS/qs-privacy-bridge"
+    if [ -x "$bridge_old" ] && [ ! "$bridge_src" -nt "$bridge_old" ]; then
+        cp -p "$bridge_old" "$bridge_out"
+    else
+        echo "==> clang++ qs-privacy-bridge"
+        xcrun clang++ -std=c++17 -O2 "$bridge_src" -o "$bridge_out" \
+            -framework Foundation -framework AVFoundation -framework CoreAudio -framework AppKit
+    fi
+    codesign -f -s "$IDENTITY" "$bridge_out" >/dev/null 2>&1
+fi
 [ ! -d "$TOOLS" ] || mv "$TOOLS" "$TOOLS.old"
 mv "$NEW" "$TOOLS"
 rm -rf "$TOOLS.old"

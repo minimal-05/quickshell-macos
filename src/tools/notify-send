@@ -48,7 +48,12 @@ QS="$ROOT/Quickshell.app/Contents/MacOS/quickshell"
 # exists, else ~/.config/quickshell itself -- the flat layout darwin-dotfiles
 # keeps, and what quickshell's own "default" resolves to.
 CFG_DIR="$HOME/.config/quickshell"
-[ -d "$CFG_DIR/${QS_CONFIG_NAME:-end4}" ] && CFG_DIR="$CFG_DIR/${QS_CONFIG_NAME:-end4}"
+default_cfg="${QS_CONFIG_NAME:-sekaipop}"
+if [ -d "$CFG_DIR/$default_cfg" ]; then
+    CFG_DIR="$CFG_DIR/$default_cfg"
+elif [ -d "$CFG_DIR/end4" ]; then
+    CFG_DIR="$CFG_DIR/end4"
+fi
 config="${QS_SHELL_CONFIG:-$CFG_DIR/shell.qml}"
 
 app=""
@@ -194,10 +199,39 @@ extra+=",\"hints\":{$(IFS=,; printf '%s' "${hints[*]-}")}"
 extra+="}"
 
 # 1. The shell's own notification server.
-if [ -f "$config" ] \
-   && id="$("$BINARY" -p "$config" ipc call notifications notifyv2 \
-            "$app" "$replaces" "$icon" "$title" "$body" "$expire" "$extra" 2>/dev/null)" \
-   && [[ "$id" =~ ^[0-9]+$ ]]; then
+# Try explicit config, live instance via by-pid, or default config path.
+call_ipc() {
+    if [ -n "${QS_SHELL_CONFIG:-}" ] && [ -f "$QS_SHELL_CONFIG" ]; then
+        "$BINARY" -p "$QS_SHELL_CONFIG" ipc call notifications notifyv2 \
+            "$app" "$replaces" "$icon" "$title" "$body" "$expire" "$extra" 2>/dev/null && return 0
+    fi
+
+    local by_pid="$XDG_RUNTIME_DIR/quickshell/by-pid"
+    if [ -d "$by_pid" ]; then
+        for p in "$by_pid"/*; do
+            [ -e "$p" ] || continue
+            local pid="${p##*/}"
+            if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+                local res
+                if res="$(env -u QS_CONFIG_NAME -u QS_CONFIG_PATH "$BINARY" ipc --pid "$pid" call notifications notifyv2 \
+                         "$app" "$replaces" "$icon" "$title" "$body" "$expire" "$extra" 2>/dev/null)" \
+                   && [[ "$res" =~ ^[0-9]+$ ]]; then
+                    printf '%s\n' "$res"
+                    return 0
+                fi
+            fi
+        done
+    fi
+
+    if [ -f "$config" ]; then
+        "$BINARY" -p "$config" ipc call notifications notifyv2 \
+            "$app" "$replaces" "$icon" "$title" "$body" "$expire" "$extra" 2>/dev/null && return 0
+    fi
+
+    return 1
+}
+
+if id="$(call_ipc)" && [[ "$id" =~ ^[0-9]+$ ]]; then
     $print_id && printf '%s\n' "$id"
     if $waiting; then
         # Ends on the first action (its identifier is the output) or on close;

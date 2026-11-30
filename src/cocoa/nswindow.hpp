@@ -59,6 +59,16 @@ void settlePanel(WId view);
 /// whenever the application's active state changes.
 void registerPanel(WId view, PanelLayer layer, bool focusable);
 
+/// Force all overlay layer panels to the front above the loginwindow shield.
+void orderOverlayPanelsFront();
+
+/// Release lock activation, drain secure event input, and hand focus back to the user session.
+void releaseLockActivation();
+
+/// Explicitly position the native NSWindow in display coordinates, bypassing
+/// Qt Cocoa platform plugin's menu bar clamping.
+void setNativeWindowGeometry(WId view, int x, int y, int w, int h);
+
 /// Turn this process into a shell: accessory activation policy, no cmd-Q.
 ///
 /// Called as soon as a PanelWindow exists, visible or not. Waiting for the
@@ -166,7 +176,14 @@ bool syncCaptureInertness();
 /// read as *outside* the dock. @p mask, when given, is the hit-test region in
 /// window coordinates (PanelWindow.mask). @p inside and @p last are the
 /// caller's state for that window. Returns the new inside state.
-bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask = nullptr);
+bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask = nullptr, bool occluded = false);
+
+/// True if any on-screen window belonging to another application covers @p pointer.
+///
+/// Used by the pointer poller when checking bottom- and desktop-layer panels, so
+/// desktop widgets hidden behind ordinary application windows do not receive
+/// synthetic hover moves or take pointer focus.
+bool isDesktopOccludedAt(QPoint pointer);
 
 /// True while any mouse button is down anywhere on the desktop.
 ///

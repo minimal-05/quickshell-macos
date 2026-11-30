@@ -50,8 +50,9 @@ ShellRoot {
 
     GlobalShortcut {
         name: "qsmod"
-        description: "Probe: bare modifier; must stay unbound"
+        description: "Probe: bare modifier tap"
         onPressed: root.note("qsmod:down")
+        onReleased: root.note("qsmod:up")
     }
 
     IpcHandler {

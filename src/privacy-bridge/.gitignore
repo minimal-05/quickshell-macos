@@ -1,0 +1,6 @@
+*.o
+*.dylib
+privacy_blob_img
+privacy_blob.c
+qs-privacy-loader
+qs-privacy-bridge

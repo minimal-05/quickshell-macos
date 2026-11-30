@@ -5,13 +5,15 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 ROOT="$(pwd)"
 
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
 say() { printf '\n\033[1;36m==>\033[0m %s\n' "$1"; }
 
 [ "$(uname -s)" = "Darwin" ] || { echo "macOS only — upstream Quickshell covers Linux." >&2; exit 1; }
 command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh" >&2; exit 1; }
 
 say "Build dependencies"
-brew install --quiet qt cmake ninja pkgconf
+brew install --quiet qt cli11 cmake ninja pkgconf
 
 say "Runtime dependencies"
 # What the bin/qs-* launchers shell out to.

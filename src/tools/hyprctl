@@ -40,7 +40,12 @@ def run(argv, check=False):
 
 def yabai(*args):
     out = run(["yabai", "-m", "query", *args])
-    return json.loads(out) if out.strip() else []
+    if not out.strip():
+        return []
+    try:
+        return json.loads(out)
+    except Exception:
+        return []
 
 
 def die(msg, code=1):

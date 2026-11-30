@@ -39,7 +39,7 @@ namespace fs = std::filesystem;
 // Configs are directories under ~/.config/quickshell; this is the one a bare
 // `qs` (and every `qs ipc call` that must find the same instance) runs. The
 // only place the name is written down.
-constexpr const char* DEFAULT_CONFIG = "end4";
+constexpr const char* DEFAULT_CONFIG = "sekaipop";
 
 bool isExecutableFile(const fs::path& path) {
 	std::error_code ec;
@@ -93,8 +93,10 @@ void prependToList(const char* var, const std::string& prefix) {
 bool selectsConfig(int argc, char** argv) {
 	for (auto i = 1; i < argc; i++) {
 		std::string arg = argv[i];
-		if (arg == "--config" || arg == "--path" || arg == "--manifest") return true;
-		for (const auto* prefix: {"-c", "-p", "-m", "--config=", "--path=", "--manifest="}) {
+		if (arg == "--config" || arg == "--path" || arg == "--manifest"
+		    || arg == "--pid" || arg == "--id" || arg == "-i"
+		    || arg == "--all" || arg == "-a") return true;
+		for (const auto* prefix: {"-c", "-p", "-m", "-i", "-a", "--config=", "--path=", "--manifest=", "--pid=", "--id=", "--all"}) {
 			if (arg.rfind(prefix, 0) == 0) return true;
 		}
 	}
@@ -221,6 +223,8 @@ void dispatch(int argc, char** argv) {
 		unsetenv("QS_CONFIG_NAME");
 	} else if (namedConfigExists(DEFAULT_CONFIG)) {
 		setenv("QS_CONFIG_NAME", DEFAULT_CONFIG, 0);
+	} else if (namedConfigExists("end4")) {
+		setenv("QS_CONFIG_NAME", "end4", 0);
 	}
 }
 

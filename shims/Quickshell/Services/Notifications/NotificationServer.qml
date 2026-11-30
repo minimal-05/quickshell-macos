@@ -41,6 +41,7 @@
 // and trackedNotifications.values reflects the live set.
 
 import QtQuick
+import Quickshell
 import Quickshell.Io
 
 QtObject {
@@ -81,6 +82,29 @@ QtObject {
 
     readonly property Component notifComponent: Component {
         Notification {}
+    }
+
+    // Auto-supervise qs-notify-bridge on macOS unless explicitly disabled.
+    // The bridge replays Notification Center's store into this server and
+    // exits when the shell process exits.
+    readonly property Process bridgeProcess: Process {
+        id: bridge
+        running: Quickshell.env("QS_DISABLE_NOTIFY_BRIDGE") !== "1"
+        command: ["qs-notify-bridge"]
+        onExited: {
+            if (Quickshell.env("QS_DISABLE_NOTIFY_BRIDGE") !== "1")
+                bridgeRestartTimer.restart();
+        }
+    }
+
+    readonly property Timer bridgeRestartTimer: Timer {
+        id: bridgeRestartTimer
+        interval: 2000
+        repeat: false
+        onTriggered: {
+            if (Quickshell.env("QS_DISABLE_NOTIFY_BRIDGE") !== "1")
+                bridge.running = true;
+        }
     }
 
     readonly property IpcHandler ipc: IpcHandler {

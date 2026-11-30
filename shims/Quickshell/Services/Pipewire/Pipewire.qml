@@ -46,6 +46,19 @@ Singleton {
 
     readonly property bool ready: root.__ready
 
+    readonly property bool micLive: Privacy.micLive
+    readonly property bool cameraLive: Privacy.cameraLive
+    readonly property bool screenLive: Privacy.screenLive
+    readonly property bool audioLive: Privacy.audioLive
+    readonly property var micApps: Privacy.micApps
+    readonly property var cameraApps: Privacy.cameraApps
+    readonly property var screenApps: Privacy.screenApps
+    readonly property var audioApps: Privacy.audioApps
+    readonly property bool nativeSuppressed: Privacy.nativeSuppressed
+    function setNativeSuppressed(suppressed: bool): void {
+        Privacy.nativeSuppressed = suppressed;
+    }
+
     property PwNode defaultAudioSink: null
     property PwNode defaultAudioSource: null
 
@@ -190,6 +203,129 @@ Singleton {
                 take(device, false);
         }
 
+        // Active microphone streams from Privacy
+        if (Privacy.micLive) {
+            const apps = Privacy.micApps.length > 0 ? Privacy.micApps : ["Microphone"];
+            for (let i = 0; i < apps.length; i++) {
+                const app = apps[i];
+                const key = "stream:mic:" + app;
+                let node = root.__nodesByKey[key];
+                if (!node) {
+                    node = nodeComponent.createObject(root, {
+                        name: "mic_" + app,
+                        description: app,
+                        nickname: app,
+                        isSink: false,
+                        isStream: true,
+                        type: PwNodeType.AudioSource,
+                        ready: true
+                    });
+                    if (node) {
+                        node.__id = 0x20000000 + i;
+                        node.properties = {
+                            "media.class": "Stream/Input/Audio",
+                            "application.name": app
+                        };
+                    }
+                }
+                if (node) {
+                    kept[key] = node;
+                    result.push(node);
+                }
+            }
+        }
+
+        // Active screen sharing streams from Privacy
+        if (Privacy.screenLive) {
+            const apps = Privacy.screenApps.length > 0 ? Privacy.screenApps : ["Screen Share"];
+            // Screen producer node (desktop portal)
+            const portalKey = "stream:screen:portal";
+            let portalNode = root.__nodesByKey[portalKey];
+            if (!portalNode) {
+                portalNode = nodeComponent.createObject(root, {
+                    name: "xdp-desktop-portal",
+                    description: "Screen Cast Portal",
+                    nickname: "xdp-desktop-portal",
+                    isSink: false,
+                    isStream: true,
+                    type: PwNodeType.VideoSource,
+                    ready: true
+                });
+                if (portalNode) {
+                    portalNode.__id = 0x30000000;
+                    portalNode.properties = {
+                        "media.class": "Video/Source",
+                        "node.name": "xdp-desktop-portal"
+                    };
+                }
+            }
+            if (portalNode) {
+                kept[portalKey] = portalNode;
+                result.push(portalNode);
+            }
+
+            for (let i = 0; i < apps.length; i++) {
+                const app = apps[i];
+                const key = "stream:screen:" + app;
+                let node = root.__nodesByKey[key];
+                if (!node) {
+                    node = nodeComponent.createObject(root, {
+                        name: "screen_" + app,
+                        description: app,
+                        nickname: app,
+                        isSink: false,
+                        isStream: true,
+                        type: PwNodeType.VideoSink,
+                        ready: true
+                    });
+                    if (node) {
+                        node.__id = 0x30000001 + i;
+                        node.properties = {
+                            "media.class": "Stream/Input/Video",
+                            "application.name": app
+                        };
+                    }
+                }
+                if (node) {
+                    kept[key] = node;
+                    result.push(node);
+                }
+            }
+        }
+
+        // Active desktop audio streams from Privacy
+        if (Privacy.audioLive) {
+            const apps = Privacy.audioApps.length > 0 ? Privacy.audioApps : ["Desktop Audio"];
+            for (let i = 0; i < apps.length; i++) {
+                const app = apps[i];
+                const key = "stream:audio:" + app;
+                let node = root.__nodesByKey[key];
+                if (!node) {
+                    node = nodeComponent.createObject(root, {
+                        name: "audio_" + app,
+                        description: app,
+                        nickname: app,
+                        isSink: false,
+                        isStream: true,
+                        type: PwNodeType.AudioSource,
+                        ready: true
+                    });
+                    if (node) {
+                        node.__id = 0x40000000 + i;
+                        node.properties = {
+                            "media.class": "Stream/Input/Audio",
+                            "stream.capture.sink": "true",
+                            "application.name": app
+                        };
+                    }
+                }
+                if (node) {
+                    kept[key] = node;
+                    result.push(node);
+                }
+            }
+        }
+
         root.__nodes = result;
 
         // Resolve the defaults against the new list before dropping anything,
@@ -234,6 +370,14 @@ Singleton {
 
         function onDefaultInputChanged(): void {
             root.__resolveDefaults();
+        }
+    }
+
+    Connections {
+        target: Privacy
+
+        function onPrivacyChanged(): void {
+            root.__rebuildNodes();
         }
     }
 

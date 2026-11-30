@@ -1,7 +1,10 @@
 #include "nswindow.hpp"
 
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#include <dlfcn.h>
 
 #include <sys/sysctl.h>
 
@@ -124,12 +127,118 @@ NSWindow* windowFor(WId view) { return [viewFor(view) window]; }
 CGWindowLevel levelFor(PanelLayer layer) {
 	switch (layer) {
 	case PanelLayer::Desktop: return CGWindowLevelForKey(kCGDesktopWindowLevelKey);
-	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGBackstopMenuLevelKey);
-	case PanelLayer::Top: return CGWindowLevelForKey(kCGStatusWindowLevelKey);
-	case PanelLayer::Overlay: return CGWindowLevelForKey(kCGScreenSaverWindowLevelKey);
+	case PanelLayer::Bottom: return CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
+	case PanelLayer::Top: return 26; // Above MenuBarAgent (25) on macOS 27 so it renders and receives clicks on top of the menu bar
+	case PanelLayer::Overlay: return CGShieldingWindowLevel() + 1;
 	}
 
-	return CGWindowLevelForKey(kCGStatusWindowLevelKey);
+	return 26;
+}
+
+static NSRect unconstrainedFrameRect(id, SEL, NSRect frameRect, NSScreen*) {
+	return frameRect;
+}
+
+static IMP originalCanBecomeKeyWindow = nullptr;
+
+static BOOL panelCanBecomeKeyWindow(id self, SEL _cmd) {
+	auto* window = static_cast<NSWindow*>(self);
+	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
+		if (windowFor(it.key()) == window) {
+			return it->focusable ? YES : NO;
+		}
+	}
+	if (originalCanBecomeKeyWindow != nullptr) {
+		return reinterpret_cast<BOOL (*)(id, SEL)>(originalCanBecomeKeyWindow)(self, _cmd);
+	}
+	return YES;
+}
+
+static void ensureKeyWindowSwizzle() {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		Method m = class_getInstanceMethod([NSWindow class], @selector(canBecomeKeyWindow));
+		if (m) {
+			originalCanBecomeKeyWindow = method_getImplementation(m);
+			method_setImplementation(m, (IMP)panelCanBecomeKeyWindow);
+		}
+	});
+}
+
+static void ensureUnconstrainedFrame() {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		Method m = class_getInstanceMethod([NSWindow class], @selector(constrainFrameRect:toScreen:));
+		if (m) {
+			method_setImplementation(m, (IMP)unconstrainedFrameRect);
+		}
+	});
+}
+
+typedef int CGSConnectionID;
+typedef uint64_t CGSSpaceID;
+
+static CGSConnectionID (*p_SLSMainConnectionID)(void) = nullptr;
+static CGSSpaceID (*p_SLSSpaceCreate)(CGSConnectionID, int, int) = nullptr;
+static void (*p_SLSSpaceSetAbsoluteLevel)(CGSConnectionID, CGSSpaceID, int) = nullptr;
+static void (*p_SLSShowSpaces)(CGSConnectionID, CFArrayRef) = nullptr;
+static void (*p_CGSAddWindowsToSpaces)(CGSConnectionID, CFArrayRef, CFArrayRef) = nullptr;
+static void (*p_CGSRemoveWindowsFromSpaces)(CGSConnectionID, CFArrayRef, CFArrayRef) = nullptr;
+
+static CGSSpaceID sOverlaySpace = 0;
+
+static void ensureSkyLightSpaceFunctions() {
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		void* handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+		if (handle != nullptr) {
+			p_SLSMainConnectionID = reinterpret_cast<CGSConnectionID (*)(void)>(dlsym(handle, "SLSMainConnectionID"));
+			p_SLSSpaceCreate = reinterpret_cast<CGSSpaceID (*)(CGSConnectionID, int, int)>(dlsym(handle, "SLSSpaceCreate"));
+			p_SLSSpaceSetAbsoluteLevel = reinterpret_cast<void (*)(CGSConnectionID, CGSSpaceID, int)>(dlsym(handle, "SLSSpaceSetAbsoluteLevel"));
+			p_SLSShowSpaces = reinterpret_cast<void (*)(CGSConnectionID, CFArrayRef)>(dlsym(handle, "SLSShowSpaces"));
+			p_CGSAddWindowsToSpaces = reinterpret_cast<void (*)(CGSConnectionID, CFArrayRef, CFArrayRef)>(dlsym(handle, "CGSAddWindowsToSpaces"));
+			p_CGSRemoveWindowsFromSpaces = reinterpret_cast<void (*)(CGSConnectionID, CFArrayRef, CFArrayRef)>(dlsym(handle, "CGSRemoveWindowsFromSpaces"));
+		}
+	});
+}
+
+static CGSSpaceID getOrCreateOverlaySpace() {
+	ensureSkyLightSpaceFunctions();
+	if (sOverlaySpace != 0) return sOverlaySpace;
+	if (p_SLSMainConnectionID == nullptr || p_SLSSpaceCreate == nullptr || p_SLSSpaceSetAbsoluteLevel == nullptr || p_SLSShowSpaces == nullptr) {
+		return 0;
+	}
+
+	auto cid = p_SLSMainConnectionID();
+	sOverlaySpace = p_SLSSpaceCreate(cid, 1, 0);
+	p_SLSSpaceSetAbsoluteLevel(cid, sOverlaySpace, 400);
+
+	NSArray* spaces = @[@(sOverlaySpace)];
+	p_SLSShowSpaces(cid, (__bridge CFArrayRef)spaces);
+	return sOverlaySpace;
+}
+
+void addWindowToOverlaySpace(uint32_t wid) {
+	if (wid == 0) return;
+	ensureSkyLightSpaceFunctions();
+	auto sid = getOrCreateOverlaySpace();
+	if (sid == 0 || p_CGSAddWindowsToSpaces == nullptr || p_SLSMainConnectionID == nullptr) return;
+
+	auto cid = p_SLSMainConnectionID();
+	NSArray* windows = @[@(wid)];
+	NSArray* spaces = @[@(sid)];
+	p_CGSAddWindowsToSpaces(cid, (__bridge CFArrayRef)windows, (__bridge CFArrayRef)spaces);
+}
+
+void removeWindowFromOverlaySpace(uint32_t wid) {
+	if (wid == 0 || sOverlaySpace == 0) return;
+	ensureSkyLightSpaceFunctions();
+	if (p_CGSRemoveWindowsFromSpaces == nullptr || p_SLSMainConnectionID == nullptr) return;
+
+	auto cid = p_SLSMainConnectionID();
+	NSArray* windows = @[@(wid)];
+	NSArray* spaces = @[@(sOverlaySpace)];
+	p_CGSRemoveWindowsFromSpaces(cid, (__bridge CFArrayRef)windows, (__bridge CFArrayRef)spaces);
 }
 
 void applyConfig(WId view, const PanelConfig& config) {
@@ -157,6 +266,12 @@ void applyConfig(WId view, const PanelConfig& config) {
 	window.backgroundColor = NSColor.clearColor;
 	window.hasShadow = NO;
 	window.movableByWindowBackground = NO;
+	if (config.layer == PanelLayer::Overlay) {
+		window.canBecomeVisibleWithoutLogin = YES;
+		window.level = CGShieldingWindowLevel() + 1;
+		addWindowToOverlaySpace((uint32_t)window.windowNumber);
+		[window orderFrontRegardless];
+	}
 
 	// Hover must not depend on being the active application. A shell process is
 	// an accessory and never activates, and AppKit only delivers mouse-moved
@@ -209,11 +324,14 @@ void applyConfig(WId view, const PanelConfig& config) {
 	if ([window isKindOfClass:[NSPanel class]]) {
 		auto* panel = static_cast<NSPanel*>(window);
 
-		// Qt preserves this bit across its own styleMask recomputation, so it only
-		// needs to be set once. It lets the panel take keys without activating us.
-		panel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+		if (config.layer == PanelLayer::Overlay) {
+			panel.styleMask &= ~NSWindowStyleMaskNonactivatingPanel;
+			panel.becomesKeyOnlyIfNeeded = NO;
+		} else {
+			panel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+			panel.becomesKeyOnlyIfNeeded = !config.focusable;
+		}
 		panel.hidesOnDeactivate = NO;
-		panel.becomesKeyOnlyIfNeeded = !config.focusable;
 	}
 
 	// A panel that asked for no keyboard focus must be incapable of holding it,
@@ -445,6 +563,55 @@ void registerPanel(WId view, PanelLayer layer, bool focusable) {
 	applyConfig(view, config);
 }
 
+void orderOverlayPanelsFront() {
+	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
+		if (it->layer == PanelLayer::Overlay) {
+			auto* window = windowFor(it.key());
+			if (window != nil) {
+				window.canBecomeVisibleWithoutLogin = YES;
+				window.level = CGShieldingWindowLevel() + 1;
+				addWindowToOverlaySpace((uint32_t)window.windowNumber);
+				[window orderFrontRegardless];
+			}
+		}
+	}
+}
+
+void releaseLockActivation() {
+	while (DisableSecureEventInput() == noErr) {}
+
+	for (auto it = panelConfigs().begin(); it != panelConfigs().end(); ++it) {
+		if (it->layer == PanelLayer::Overlay) {
+			auto* window = windowFor(it.key());
+			if (window != nil) {
+				removeWindowFromOverlaySpace((uint32_t)window.windowNumber);
+			}
+		}
+	}
+
+	activationRequested = false;
+	auto pid = previousFrontmostPid;
+	previousFrontmostPid = 0;
+	if (pid != 0 && handActivationTo(pid)) {
+		logActivation("returned after lock", pid, NSApp.keyWindow);
+	} else {
+		[NSApp deactivate];
+	}
+}
+
+void setNativeWindowGeometry(WId view, int x, int y, int w, int h) {
+	auto* window = windowFor(view);
+	if (window == nil) return;
+
+	auto primaryHeight = NSScreen.screens.firstObject.frame.size.height;
+	auto cocoaY = primaryHeight - y - h;
+	NSRect frame = NSMakeRect(x, cocoaY, w, h);
+
+	if (!NSEqualRects(window.frame, frame)) {
+		[window setFrame:frame display:YES];
+	}
+}
+
 void setPanelInputEnabled(WId view, bool enabled) {
 	auto config = panelConfigs().find(view);
 	if (config == panelConfigs().end() || config->acceptsInput == enabled) return;
@@ -468,6 +635,7 @@ void becomeShellProcess() {
 	if (shellProcess) return;
 	shellProcess = true;
 
+	ensureUnconstrainedFrame();
 	setAccessoryActivationPolicy();
 	stripQuitKeyEquivalent();
 	ensureObserver();
@@ -534,6 +702,12 @@ void applyPopupChrome(WId view) {
 	window.backgroundColor = NSColor.clearColor;
 	window.hasShadow = NO;
 
+	auto behavior = NSWindowCollectionBehaviorCanJoinAllSpaces
+	              | NSWindowCollectionBehaviorStationary
+	              | NSWindowCollectionBehaviorIgnoresCycle
+	              | NSWindowCollectionBehaviorFullScreenAuxiliary;
+	if (window.collectionBehavior != behavior) window.collectionBehavior = behavior;
+
 	// Qt backs a popup with a QNSPanel but leaves out the one bit that lets a
 	// panel take a click without its application activating first. A shell is an
 	// accessory that never activates, so a press on a dock window preview went
@@ -555,9 +729,16 @@ void applyPopupChrome(WId view) {
 void focusPanel(WId view) {
 	auto* window = windowFor(view);
 	if (window == nil) return;
+	ensureKeyWindowSwizzle();
 	if (![window canBecomeKeyWindow]) {
 		logActivation("refused", 0, window);
 		return;
+	}
+
+	auto it = panelConfigs().find(view);
+	if (it != panelConfigs().end() && it->layer == PanelLayer::Overlay) {
+		[NSApp activateIgnoringOtherApps:YES];
+		[window makeKeyAndOrderFront:nil];
 	}
 
 	// Only the first panel to take focus records who had it: while the shell is
@@ -612,6 +793,7 @@ void focusPanel(WId view) {
 
 void unfocusPanel() {
 	activationRequested = false;
+	DisableSecureEventInput();
 
 	auto pid = previousFrontmostPid;
 	if (pid == 0) return;
@@ -629,9 +811,15 @@ void unfocusPanel() {
 	logActivation(accepted ? "returned" : "return refused", pid, NSApp.keyWindow);
 }
 
-void unregisterPanel(WId view) { panelConfigs().remove(view); }
+void unregisterPanel(WId view) {
+	auto* window = windowFor(view);
+	if (window != nil) {
+		removeWindowFromOverlaySpace((uint32_t)window.windowNumber);
+	}
+	panelConfigs().remove(view);
+}
 
-bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask) {
+bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const QRegion* mask, bool occluded) {
 	auto pointer = raw;
 	if (auto* screen = window->screen()) {
 		auto rect = screen->geometry();
@@ -643,7 +831,7 @@ bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const 
 
 	auto geometry = window->geometry();
 	auto local = pointer - geometry.topLeft();
-	auto hit = geometry.contains(pointer) && (mask == nullptr || mask->contains(local));
+	auto hit = !occluded && geometry.contains(pointer) && (mask == nullptr || mask->contains(local));
 	auto left = inside && !hit;
 	inside = hit;
 
@@ -674,6 +862,66 @@ bool feedPointer(QWindow* window, QPoint raw, bool& inside, QPoint& last, const 
 	);
 
 	return true;
+}
+
+bool isDesktopOccludedAt(QPoint pointer) {
+	static QPoint lastPoint(-1, -1);
+	static bool lastResult = false;
+	static auto age = QElapsedTimer();
+
+	if (age.isValid() && age.elapsed() < 50 && pointer == lastPoint) {
+		return lastResult;
+	}
+
+	lastPoint = pointer;
+	age.start();
+
+	auto pt = CGPointMake(pointer.x(), pointer.y());
+	auto list = static_cast<CFArrayRef>(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+	    kCGNullWindowID
+	));
+	if (list == nullptr) {
+		lastResult = false;
+		return false;
+	}
+
+	bool occluded = false;
+	auto count = CFArrayGetCount(list);
+	auto myPid = getpid();
+
+	for (CFIndex i = 0; i < count; i++) {
+		auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list, i));
+
+		auto pidNum = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowOwnerPID));
+		pid_t pid = 0;
+		if (pidNum != nullptr) CFNumberGetValue(pidNum, kCFNumberIntType, &pid);
+		if (pid == myPid) continue;
+
+		auto alphaNum = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowAlpha));
+		double alpha = 1.0;
+		if (alphaNum != nullptr) CFNumberGetValue(alphaNum, kCFNumberDoubleType, &alpha);
+		if (alpha <= 0.01) continue;
+
+		auto layerNum = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowLayer));
+		int layer = 0;
+		if (layerNum != nullptr) CFNumberGetValue(layerNum, kCFNumberIntType, &layer);
+		if (layer < -50) continue;
+
+		auto boundsDict = static_cast<CFDictionaryRef>(CFDictionaryGetValue(info, kCGWindowBounds));
+		CGRect bounds = CGRectZero;
+		if (boundsDict != nullptr) CGRectMakeWithDictionaryRepresentation(boundsDict, &bounds);
+		if (bounds.size.width <= 2 || bounds.size.height <= 2) continue;
+
+		if (CGRectContainsPoint(bounds, pt)) {
+			occluded = true;
+			break;
+		}
+	}
+
+	CFRelease(list);
+	lastResult = occluded;
+	return occluded;
 }
 
 bool anyMouseButtonHeld() {

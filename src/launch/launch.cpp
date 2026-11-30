@@ -6,6 +6,8 @@
 #include <qfile.h>
 #include <qguiapplication.h>
 #include <qhash.h>
+#include <qjsondocument.h>
+#include <qjsonobject.h>
 #include <qlist.h>
 #include <qlogging.h>
 #include <qnamespace.h>
@@ -189,6 +191,22 @@ int launch(const LaunchArgs& args, char** argv, QCoreApplication* coreApplicatio
 	}
 
 	pragmas.dropExpensiveFonts |= qEnvironmentVariableIntValue("QS_DROP_EXPENSIVE_FONTS") == 1;
+
+	if (qEnvironmentVariableIsSet("QS_NATIVE_TEXT_RENDERING")) {
+		pragmas.nativeTextRendering = qEnvironmentVariableIntValue("QS_NATIVE_TEXT_RENDERING") == 1;
+	} else {
+		auto settingsPath = QDir::homePath() + QStringLiteral("/.config/sekaipop/settings.json");
+		auto settingsFile = QFile(settingsPath);
+		if (settingsFile.open(QFile::ReadOnly | QFile::Text)) {
+			auto doc = QJsonDocument::fromJson(settingsFile.readAll());
+			if (doc.isObject()) {
+				auto obj = doc.object();
+				if (obj.contains(QStringLiteral("appearance.nativeTextRendering"))) {
+					pragmas.nativeTextRendering = obj.value(QStringLiteral("appearance.nativeTextRendering")).toBool();
+				}
+			}
+		}
+	}
 
 	if (pragmas.dropExpensiveFonts) {
 		if (auto* runDir = QsPaths::instance()->instanceRunDir()) {

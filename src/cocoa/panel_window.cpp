@@ -202,6 +202,10 @@ bool CocoaPanelWindow::eventFilter(QObject* watched, QEvent* event) {
 		if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
 			this->cocoaInit();
 		}
+	} else if (event->type() == QEvent::MouseButtonPress) {
+		if (this->bFocusable.value()) {
+			focusPanel(this->window->winId());
+		}
 	}
 
 	return this->ProxyWindowBase::eventFilter(watched, event);
@@ -330,20 +334,26 @@ void CocoaPanelWindow::updatePointerInside(const QPoint& rawPointer) {
 		return;
 	}
 
+	auto layer = this->currentLayer();
+	auto isBottom = (layer == PanelLayer::Bottom || layer == PanelLayer::Desktop);
+	auto occluded = isBottom && isDesktopOccludedAt(rawPointer);
+
 	auto inside = feedPointer(
 	    this->window,
 	    rawPointer,
 	    this->mPointerInside,
 	    this->mLastPointer,
-	    this->mHasMask ? &this->mMaskRegion : nullptr
+	    this->mHasMask ? &this->mMaskRegion : nullptr,
+	    occluded
 	);
 
 	// The native input switch follows the mask, not the window: with a mask
 	// set, the panel takes input only while the pointer is in it, so a click
 	// anywhere else on the panel lands on what is underneath. Without one the
 	// panel takes input over its whole frame, as it always did.
+	// For bottom/desktop panels, input is disabled while occluded.
 	if (this->mRegisteredView != 0) {
-		setPanelInputEnabled(this->mRegisteredView, !this->mHasMask || inside);
+		setPanelInputEnabled(this->mRegisteredView, !occluded && (!this->mHasMask || inside));
 	}
 }
 
@@ -408,7 +418,9 @@ void CocoaPanelWindow::setVisibleDirect(bool visible) {
 			// the opacity back when no open animation runs.
 			settlePanel(this->window->winId());
 			this->updateDimensions();
-			if (this->bFocusable.value()) focusPanel(this->window->winId());
+			if (this->bFocusable.value() && this->shouldAutoFocus()) {
+				focusPanel(this->window->winId());
+			}
 		}
 
 		if (!visible) this->mReleaseTimer.start();
@@ -442,7 +454,9 @@ void CocoaPanelWindow::setVisibleDirect(bool visible) {
 		animatePanel(this->window->winId(), true);
 		this->mAnimationTimer.start(ANIMATION_OPEN_MS);
 
-		if (this->bFocusable.value()) focusPanel(this->window->winId());
+		if (this->bFocusable.value() && this->shouldAutoFocus()) {
+			focusPanel(this->window->winId());
+		}
 	} else {
 		// Panels are hidden by a property binding, which can settle on false more
 		// than once. Only the first hide starts the animation; the rest would cut
@@ -522,10 +536,9 @@ void CocoaPanelWindow::connectWindow() {
 	this->updateFocusable();
 
 
-	if (this->window->handle() != nullptr) {
-		this->cocoaInit();
-		this->updatePanelStack();
-	}
+	this->window->create();
+	this->cocoaInit();
+	this->updatePanelStack();
 }
 
 void CocoaPanelWindow::cocoaInit() {
@@ -534,8 +547,8 @@ void CocoaPanelWindow::cocoaInit() {
 
 	if (this->window == nullptr || this->window->handle() == nullptr) return;
 
-	this->updateDimensions();
 	this->updateNativeState();
+	this->updateDimensions();
 }
 
 void CocoaPanelWindow::updateNativeState() {
@@ -548,17 +561,33 @@ void CocoaPanelWindow::updateNativeState() {
 
 	this->mRegisteredView = view;
 
-	auto layer = this->mHasLayerOverride
-	               ? this->mLayerOverride
-	               : (this->bAboveWindows.value() ? PanelLayer::Top : PanelLayer::Bottom);
+	auto layer = this->currentLayer();
 
 	registerPanel(view, layer, this->bFocusable.value());
+}
+
+PanelLayer CocoaPanelWindow::currentLayer() const {
+	return this->mHasLayerOverride
+	         ? this->mLayerOverride
+	         : (this->bAboveWindows.value() ? PanelLayer::Top : PanelLayer::Bottom);
 }
 
 void CocoaPanelWindow::setLayerOverride(PanelLayer layer) {
 	this->mHasLayerOverride = true;
 	this->mLayerOverride = layer;
 	this->updateNativeState();
+}
+
+void CocoaPanelWindow::setKeyboardFocusMode(quint8 mode) {
+	this->mKeyboardFocusMode = mode;
+}
+
+bool CocoaPanelWindow::shouldAutoFocus() const {
+	// Mode 2 == OnDemand (desktop widgets). WlrKeyboardFocus::OnDemand means focus
+	// is transferred on demand (e.g. click), never automatically on map/hover.
+	if (this->mKeyboardFocusMode == 2) return false;
+
+	return true;
 }
 
 void CocoaPanelWindow::updateFocusable() {
@@ -577,8 +606,11 @@ void CocoaPanelWindow::updateFocusable() {
 	// idempotent, so the path that already ran costs nothing.
 	if (this->window->handle() == nullptr || !this->isVisibleDirect()) return;
 
-	if (this->bFocusable.value()) focusPanel(this->window->winId());
-	else unfocusPanel();
+	if (this->bFocusable.value()) {
+		if (this->shouldAutoFocus()) focusPanel(this->window->winId());
+	} else {
+		unfocusPanel();
+	}
 }
 
 void CocoaPanelWindow::trySetWidth(qint32 implicitWidth) {
@@ -601,8 +633,7 @@ void CocoaPanelWindow::setScreen(QuickshellScreenInfo* screen) {
 }
 
 void CocoaPanelWindow::updateScreen() {
-	auto* newScreen =
-	    this->mScreen ? this->mScreen : (this->window ? this->window->screen() : nullptr);
+	auto* newScreen = this->qscreen();
 
 	if (newScreen == this->mTrackedScreen) return;
 
@@ -638,9 +669,7 @@ void CocoaPanelWindow::updateDimensions(bool propagate) {
 	    || this->mTrackedScreen == nullptr)
 		return;
 
-	// availableGeometry excludes the menu bar and dock, which is the only screen
-	// space macOS actually reserves. Panels coexist with them by default.
-	auto screenGeometry = this->mTrackedScreen->availableGeometry();
+	auto screenGeometry = this->mTrackedScreen->geometry();
 
 	if (this->bExclusionMode != ExclusionMode::Ignore) {
 		for (auto* panel: CocoaPanelStack::instance()->panels(this)) {
@@ -700,6 +729,7 @@ void CocoaPanelWindow::updateDimensions(bool propagate) {
 	}
 
 	this->window->setGeometry(geometry);
+	setNativeWindowGeometry(this->window->winId(), geometry.x(), geometry.y(), geometry.width(), geometry.height());
 
 	if (propagate) {
 		CocoaPanelStack::instance()->updateLowerDimensions(this);

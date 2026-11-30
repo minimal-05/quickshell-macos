@@ -36,6 +36,7 @@ import select
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 DB = os.path.expanduser(
@@ -50,8 +51,8 @@ STATE_PATH = os.path.join(STATE_DIR, "notify-bridge.json")
 # The store is watched with kqueue, so this is only a safety net for a write
 # the vnode filter missed (usernoted swapping the store out), and the pace of
 # the liveness check while the shell is gone.
-INTERVAL = 30.0
-GONE_INTERVAL = 2.0
+INTERVAL = 1.0
+GONE_INTERVAL = 1.0
 # Where quickshell registers its instances; qs-start exports the same default.
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/tmp/quickshell-{os.getuid()}")
 BY_PID = os.path.join(RUNTIME_DIR, "quickshell", "by-pid")
@@ -233,29 +234,109 @@ def app_name(bundle):
     return _app_names[bundle]
 
 
+FIFO_DIR = os.path.join(RUNTIME_DIR, "quickshell", "notify")
+FIFO_PATH = os.path.join(FIFO_DIR, "bridge.fifo")
+id_to_bundle = {}
+
+
+def start_fifo_listener():
+    os.makedirs(FIFO_DIR, exist_ok=True)
+    if not os.path.exists(FIFO_PATH):
+        try:
+            os.mkfifo(FIFO_PATH)
+        except OSError:
+            pass
+
+    def listener():
+        while True:
+            try:
+                # Open O_RDWR so read() does not return EOF on writer close
+                fd = os.open(FIFO_PATH, os.O_RDWR)
+                with os.fdopen(fd, "r") as f:
+                    for line in f:
+                        parts = line.strip().split()
+                        if len(parts) >= 3 and parts[1] == "action":
+                            try:
+                                nid = int(parts[0])
+                                bundle = id_to_bundle.get(nid)
+                                if bundle:
+                                    subprocess.Popen(["open", "-b", bundle])
+                            except (ValueError, OSError):
+                                pass
+                        elif len(parts) >= 2 and parts[1] == "closed":
+                            try:
+                                nid = int(parts[0])
+                                id_to_bundle.pop(nid, None)
+                            except ValueError:
+                                pass
+            except Exception:
+                time.sleep(1)
+
+    t = threading.Thread(target=listener, daemon=True)
+    t.start()
+
+
 def forward(blob):
     try:
         record = plistlib.loads(blob)
     except Exception:
         return False
-    bundle = text(record.get("app"))
-    if bundle.lower() in SKIP_BUNDLES:
+    raw_bundle = text(record.get("app"))
+    if raw_bundle.lower() in SKIP_BUNDLES:
         return False
+
     req = record.get("req") or {}
     title = text(req.get("titl"))
     subtitle = text(req.get("subt"))
     body = text(req.get("body"))
+
+    bundle = raw_bundle
+    icon = bundle
+    open_bundle = bundle
+    app_label = ""
+
+    if bundle.startswith("_WEB_CENTER_:") or bundle.startswith("_web_center_:"):
+        # Safari HTML5 web notification (e.g. _WEB_CENTER_:web.www.bennish.net)
+        domain = bundle.split(":", 1)[1]
+        if domain.startswith("web."):
+            domain = domain[4:]
+        app_label = subtitle or domain or "Safari"
+        icon = "com.apple.Safari"
+        open_bundle = "com.apple.Safari"
+    elif bundle.startswith("_SYSTEM_CENTER_:") or bundle.startswith("_system_center_:"):
+        bundle = bundle.split(":", 1)[1]
+        icon = bundle
+        open_bundle = bundle
+        app_label = app_name(bundle)
+    else:
+        app_label = app_name(bundle)
+
     if not title and not body:
         return False
+    if not title and subtitle:
+        title = subtitle
+        subtitle = ""
+    elif not title:
+        title = app_label
+
     if subtitle and subtitle not in body:
         body = f"{subtitle}\n{body}" if body else subtitle
 
-    # The bundle id doubles as the icon name: the macOS icon provider resolves
-    # bundle ids through LaunchServices (src/cocoa/appicon.mm).
-    subprocess.run(
-        [NOTIFY_SEND, title, body, "-a", app_name(bundle), "-i", bundle],
-        check=False,
-    )
+    args = [
+        NOTIFY_SEND,
+        "-p",
+        "-A", "default=Open",
+        "--reply-fifo", FIFO_PATH,
+        title,
+        body,
+        "-a", app_label,
+        "-i", icon,
+        "-h", f"string:desktop-entry:{open_bundle}",
+    ]
+    res = subprocess.run(args, capture_output=True, text=True, check=False)
+    nid_str = res.stdout.strip()
+    if nid_str.isdigit():
+        id_to_bundle[int(nid_str)] = open_bundle
     return True
 
 
@@ -317,6 +398,7 @@ def main():
     # by Notification Center, and replaying it on every shell start would bury
     # the user.
     print(f"watching Notification Center from record {last}", file=sys.stderr)
+    start_fifo_listener()
     seen = state["seen"]
     gone_since = None
     failing_since = None

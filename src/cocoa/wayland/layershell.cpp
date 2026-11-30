@@ -48,9 +48,8 @@ void CocoaLayershell::setKeyboardFocus(WlrKeyboardFocus::Enum focus) {
 	if (focus == this->mKeyboardFocus) return;
 	this->mKeyboardFocus = focus;
 
-	// The closest macOS equivalent is simply whether the panel may take key
-	// status at all. Exclusive has no counterpart and is treated as OnDemand.
 	if (this->mPanel) {
+		this->mPanel->setKeyboardFocusMode(static_cast<quint8>(focus));
 		this->mPanel->setFocusable(focus != WlrKeyboardFocus::None);
 	}
 
